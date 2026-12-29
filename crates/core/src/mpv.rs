@@ -4,7 +4,7 @@ use std::{
     ffi::{CStr, CString, c_char, c_int, c_void},
     path::Path,
     ptr,
-    sync::OnceLock,
+    sync::{Mutex, OnceLock, PoisonError},
 };
 
 use anyhow::{Context as _, Result, bail};
@@ -80,12 +80,14 @@ pub enum Event {
     },
 }
 
-/// One mpv instance. All methods may be called from any thread, except `wait_event`, which belongs to one thread at a time.
+/// One mpv instance. All methods may be called from any thread, but only one at a time waits in `wait_event`.
 pub struct Mpv {
     handle: *mut c_void,
+    /// Held during `wait_event`, because mpv puts every event into the same place.
+    events: Mutex<()>,
 }
 
-// SAFETY: libmpv documents its client API as thread-safe.
+// SAFETY: libmpv documents its client API as thread-safe, except for waiting for events, which `events` serialises.
 unsafe impl Send for Mpv {}
 // SAFETY: as above.
 unsafe impl Sync for Mpv {}
@@ -98,7 +100,7 @@ impl Mpv {
         if handle.is_null() {
             bail!("mpv could not be created");
         }
-        let mpv = Self { handle };
+        let mpv = Self { handle, events: Mutex::default() };
         for (name, value) in options {
             let (c_name, c_value) = (CString::new(*name)?, CString::new(*value)?);
             // SAFETY: the handle is live and both strings are terminated.
@@ -188,7 +190,8 @@ impl Mpv {
 
     /// Waits up to `timeout` seconds for the next event; a negative timeout waits forever.
     pub fn wait_event(&self, timeout: f64) -> Event {
-        // SAFETY: mpv returns a valid event that lives until the next call on this handle. Everything is copied out before returning.
+        let _guard = self.events.lock().unwrap_or_else(PoisonError::into_inner);
+        // SAFETY: mpv returns a valid event that lives until the next call on this handle, which the guard holds off. Everything is copied out before returning.
         unsafe {
             let event = &*(api().wait_event)(self.handle, timeout);
             match event.id {
