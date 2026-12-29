@@ -138,11 +138,16 @@ impl Container {
     }
 
     fn holds_audio(self, codec: &str) -> bool {
-        const BOTH: [&str; 7] = ["aac", "mp3", "mp2", "ac3", "eac3", "dts", "alac"];
+        const BOTH: [&str; 8] = ["aac", "mp3", "mp2", "ac3", "eac3", "dts", "alac", "vorbis"];
         match self {
             Self::Mkv => true,
             Self::WebM => ["opus", "vorbis"].contains(&codec),
-            Self::Mp4 => BOTH.contains(&codec) || ["opus", "flac", "vorbis"].contains(&codec),
+            // MP4 takes linear PCM of 16 bits and more, as cameras write it.
+            Self::Mp4 => {
+                BOTH.contains(&codec)
+                    || ["opus", "flac"].contains(&codec)
+                    || ["pcm_s16", "pcm_s24", "pcm_s32", "pcm_f32"].iter().any(|pcm| codec.starts_with(pcm))
+            }
             Self::Mov => BOTH.contains(&codec) || codec.starts_with("pcm_"),
         }
     }
@@ -230,6 +235,7 @@ impl Quality {
 pub struct Job {
     shared: Arc<Mutex<Shared>>,
     worker: Option<JoinHandle<()>>,
+    partial: PathBuf,
 }
 
 /// What `cancel` and the job's thread both touch.
@@ -255,7 +261,7 @@ impl Job {
         let partial = options.output.with_file_name(format!("karfunkel-{}-{number}.part", process::id()));
         let shared = Arc::<Mutex<Shared>>::default();
         let worker = thread::Builder::new().name("transcode".into()).spawn({
-            let shared = shared.clone();
+            let (shared, partial) = (shared.clone(), partial.clone());
             move || {
                 let result = convert(&options, &partial, duration, &shared, &on_progress);
                 // There is only something to remove if the conversion did not succeed. ffmpeg has exited by now.
@@ -267,7 +273,7 @@ impl Job {
                 });
             }
         })?;
-        Ok(Self { shared, worker: Some(worker) })
+        Ok(Self { shared, worker: Some(worker), partial })
     }
 
     /// Stops ffmpeg and deletes the partial output.
@@ -283,8 +289,11 @@ impl Job {
 impl Drop for Job {
     fn drop(&mut self) {
         self.cancel();
-        // Waits until the partial file is gone, so that quitting the app leaves none behind. `on_progress` therefore must not wait for the thread that drops the job.
-        if let Some(worker) = self.worker.take()
+        // Waits until ffmpeg has exited and the partial file is gone, so that quitting the app leaves none behind. `on_progress` therefore must not wait for the thread that drops the job.
+        // Without either there is nothing to wait for. Looking for a graphics card encoder can take seconds and leaves nothing behind.
+        let busy = lock(&self.shared).child.is_some() || self.partial.exists();
+        if busy
+            && let Some(worker) = self.worker.take()
             && worker.thread().id() != thread::current().id()
         {
             let _ = worker.join();

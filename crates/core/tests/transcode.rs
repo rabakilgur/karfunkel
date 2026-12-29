@@ -246,10 +246,33 @@ fn copy_refuses_what_the_container_cannot_hold() {
     assert_eq!(directory.entries(), ["clip.mkv", "text.srt"]);
 
     succeeds(copy(Container::Mp4, "yes.mp4"));
+    let camera = directory.make("camera.mov", "-f lavfi -i sine=d=2 -c:a pcm_s16le");
+    succeeds(Options { input: camera, ..copy(Container::Mp4, "camera.mp4") });
     // MP4's own subtitle format has to be converted for Matroska.
     let back = directory.path("back.mkv");
     succeeds(Options { input: directory.path("yes.mp4"), ..copy(Container::Mkv, "back.mkv") });
     assert!(info(&back).contains("Subtitle: subrip"), "{}", info(&back));
+}
+
+#[test]
+fn matroska_keeps_web_subtitles_and_fonts() {
+    let directory = Directory::new("matroska");
+    fs::write(directory.path("text.vtt"), "WEBVTT\n\n00:00.100 --> 00:01.000\nHello\n").unwrap();
+    // The muxer takes any bytes for a font. Newer files call it "font/ttf", which this ffmpeg does not know.
+    fs::write(directory.path("font.ttf"), "not really a font").unwrap();
+    let web =
+        directory.make("web.webm", "-f lavfi -i testsrc2=s=160x120:d=2 -i text.vtt -map 0 -map 1 -c:v libvpx-vp9");
+    let styled = directory.make(
+        "styled.mkv",
+        "-f lavfi -i testsrc2=s=160x120:d=2 -i text.vtt -map 0 -map 1 -c:v libx264 -c:s ass \
+         -attach font.ttf -metadata:s:t mimetype=font/ttf",
+    );
+    for (input, expected) in [(web, vec!["Subtitle: webvtt"]), (styled, vec!["Subtitle: ass", "Attachment: "])] {
+        let output = input.with_extension("out.mkv");
+        succeeds(options(&input, output.clone(), Container::Mkv));
+        let listing = info(&output);
+        assert!(expected.iter().all(|stream| listing.contains(stream)), "{listing}");
+    }
 }
 
 #[test]
