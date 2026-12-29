@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt as _, App, Bounds, Context, Entity, PathBuilder, Pixels, Render, Task, Window, black,
+    Animation, AnimationExt as _, App, Context, Entity, PathBuilder, Pixels, Point, Render, Task, Window, black,
     canvas, div, point, prelude::*, px, white,
 };
 
@@ -12,11 +12,14 @@ use crate::{
     widgets::play_pause,
 };
 
-const DURATION: Duration = Duration::from_millis(600);
+pub(super) const DURATION: Duration = Duration::from_millis(600);
 /// Playback only counts as going on after this time. mpv also plays for a moment to step to the next frame, and the app lets it play right before it opens another file.
 const SETTLE: Duration = Duration::from_millis(80);
+/// The parts of `DURATION` after which the icon is fully there, and after which it fades.
+pub(super) const APPEARED: f32 = 0.2;
+pub(super) const FADES: f32 = 0.5;
 /// The size of the disc behind the icon at the end.
-const RADIUS: f32 = 38.;
+pub(super) const RADIUS: f32 = 38.;
 
 pub struct Pulse {
     /// What mpv says, and what was shown last.
@@ -108,8 +111,13 @@ impl Render for Pulse {
                 Animation::new(DURATION),
                 move |place, progress| {
                     place.child(
-                        canvas(|_, _, _| {}, move |bounds, (), window, _| paint(bounds, pause, progress, window))
-                            .size_full(),
+                        canvas(
+                            |_, _, _| {},
+                            move |bounds, (), window, _| {
+                                flash(bounds.center(), progress, |place| play_pause(pause, place), window)
+                            },
+                        )
+                        .size_full(),
                     )
                 },
             ))
@@ -117,21 +125,26 @@ impl Render for Pulse {
     }
 }
 
-/// Appears quickly, stays for a moment and fades. It grows all the while, slower and slower.
-fn paint(bounds: Bounds<Pixels>, pause: f32, progress: f32, window: &mut Window) {
-    let opacity = (progress / 0.2).min((1. - progress) / 0.5).clamp(0., 1.);
+/// Paints an icon on its disc. It appears quickly, stays for a moment and fades, and grows all the while, slower and slower. `icon` gets what turns its coordinates into places in the window.
+pub(super) fn flash(
+    center: Point<Pixels>,
+    progress: f32,
+    icon: impl FnOnce(&dyn Fn(f32, f32) -> Point<Pixels>) -> PathBuilder,
+    window: &mut Window,
+) {
+    let opacity = (progress / APPEARED).min((1. - progress) / (1. - FADES)).clamp(0., 1.);
     if opacity == 0. {
         return;
     }
     let radius = RADIUS * (1. - 0.4 * (1. - progress).powi(3));
-    let place = |x: f32, y: f32| bounds.center() + point(px(x * radius), px(y * radius));
+    let place = |x: f32, y: f32| center + point(px(x * radius), px(y * radius));
 
     let mut disc = PathBuilder::fill();
     disc.move_to(place(-1., 0.));
     for end in [1., -1.] {
         disc.arc_to(point(px(radius), px(radius)), px(0.), false, true, place(end, 0.));
     }
-    for (shape, color) in [(disc, black().opacity(0.6)), (play_pause(pause, place), white())] {
+    for (shape, color) in [(disc, black().opacity(0.6)), (icon(&place), white())] {
         match shape.build() {
             Ok(path) => window.paint_path(path, color.opacity(opacity)),
             Err(error) => log::warn!("pulse: {error:#}"),

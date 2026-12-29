@@ -22,6 +22,7 @@ use crate::{
 
 mod controls;
 mod input;
+mod jump;
 mod keys;
 mod native;
 mod pulse;
@@ -33,6 +34,7 @@ mod title_bar;
 pub mod toast;
 
 pub use controls::time_text;
+use jump::Jump;
 use pulse::Pulse;
 use seek_bar::SeekBar;
 use sync::Wanted;
@@ -104,6 +106,7 @@ pub struct PlayerWindow {
     handle: HWND,
     focus: FocusHandle,
     pulse: Entity<Pulse>,
+    jump: Entity<Jump>,
     seek_bar: Entity<SeekBar>,
     toast: Entity<Toast>,
     menu: Option<Entity<Menu>>,
@@ -203,6 +206,7 @@ impl PlayerWindow {
         let mut this = Self {
             seek_bar: cx.new(|cx| SeekBar::new(player.clone(), pulse.clone(), window, cx)),
             pulse,
+            jump: cx.new(|_| Jump::default()),
             toast: Toast::new(player.clone(), cx),
             player,
             handle,
@@ -373,6 +377,7 @@ impl Render for PlayerWindow {
             .when(idle, |root| root.child(self.idle_screen(cx)).child(self.idle_controls(window, cx)))
             .when(waiting, |root| root.child(self.buffering(video)))
             .child(self.pulse.clone())
+            .child(self.jump.clone())
             .when(shown && !idle && uncovered > 0., |root| {
                 root.child(div().absolute().inset_0().opacity(opacity * uncovered).child(self.controls(window, cx)))
             })

@@ -35,16 +35,17 @@ impl PlayerWindow {
                     this.open_menu(Anchor::Pointer(event.position), menus::main, window, cx);
                 }),
             )
-            .on_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, _| {
+            .on_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| {
                 let name = match event.button {
                     MouseButton::Middle => "MBTN_MID",
                     MouseButton::Navigate(NavigationDirection::Back) => "MBTN_BACK",
                     MouseButton::Navigate(NavigationDirection::Forward) => "MBTN_FORWARD",
                     MouseButton::Left | MouseButton::Right => return,
                 };
+                this.show_jump(name, false, cx);
                 this.player.command(&["keypress", name]);
             }))
-            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, _| {
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                 let notches = match event.delta {
                     // Windows scrolls three lines for one notch of the wheel.
                     ScrollDelta::Lines(lines) => lines.y / 3.,
@@ -52,6 +53,7 @@ impl PlayerWindow {
                 };
                 let name = if notches > 0. { "WHEEL_UP" } else { "WHEEL_DOWN" };
                 if notches != 0. {
+                    this.show_jump(name, false, cx);
                     this.player.command(&["keypress", name, &format!("{:.3}", notches.abs().min(1.))]);
                 }
             }))
@@ -156,6 +158,7 @@ impl PlayerWindow {
                     _ if steps => pulse.step(true),
                     _ => {}
                 });
+                self.show_jump(&name, true, cx);
                 self.player.command(&["keydown", &name]);
             }
             self.key = Some(name);
@@ -170,7 +173,15 @@ impl PlayerWindow {
     pub(super) fn release_key(&mut self, cx: &mut Context<Self>) {
         if self.key.take().is_some() {
             self.pulse.update(cx, |pulse, _| pulse.step(false));
+            self.jump.update(cx, |jump, cx| jump.release(cx));
             self.player.command(&["keyup"]);
+        }
+    }
+
+    /// Shows the icon for a key or mouse button that jumps back or forwards.
+    fn show_jump(&self, name: &str, held: bool, cx: &mut Context<Self>) {
+        if let Some(forwards) = self.player.state(cx).jumps_forwards(name) {
+            self.jump.update(cx, |jump, cx| jump.show(forwards, held, cx));
         }
     }
 

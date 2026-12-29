@@ -293,6 +293,25 @@ impl State {
         self.ended && self.binding(key) == Some("cycle pause")
     }
 
+    /// Whether a key jumps forwards or back within the file, or `None` if it does something else.
+    pub fn jumps_forwards(&self, key: &str) -> Option<bool> {
+        self.binding(key)?.split(';').find_map(|command| {
+            let words: Vec<_> = command.split_whitespace().collect();
+            // Words such as `no-osd` may come first.
+            let start = words.iter().position(|word| ["seek", "sub-seek", "add"].contains(word))?;
+            let (possible, amount) = match &words[start..] {
+                ["seek", amount, flags @ ..] => {
+                    (self.seekable && !flags.iter().any(|flag| flag.contains("absolute")), amount)
+                }
+                ["sub-seek", amount, ..] => (self.track(TrackKind::Subtitles).is_some(), amount),
+                ["add", "chapter", amount, ..] => (!self.chapters.is_empty(), amount),
+                _ => return None,
+            };
+            let amount = amount.parse::<f64>().ok().filter(|amount| possible && *amount != 0.)?;
+            Some(amount > 0.)
+        })
+    }
+
     /// The track of a kind that plays, or would play first, out of those in the file itself.
     pub fn own_track(&self, kind: TrackKind) -> Option<&Track> {
         let own = || self.tracks.iter().filter(move |track| track.kind == kind && !track.external);
@@ -563,6 +582,34 @@ mod tests {
         state.ended = true;
         assert!(state.replays("SPACE"));
         assert!(!state.replays("RIGHT"));
+    }
+
+    #[test]
+    fn jumps_have_a_direction() {
+        let jump = |command: &str, state: &mut State| {
+            let binding = map(&[("key", "x".into()), ("cmd", command.into()), ("priority", 1_i64.into())]);
+            state.apply("input-bindings", Node::Array(vec![binding]));
+            state.jumps_forwards("x")
+        };
+        let mut state = State::default();
+        for command in ["seek 5", "add chapter 1", "sub-seek 1"] {
+            assert_eq!(jump(command, &mut state), None, "{command}: nowhere to go");
+        }
+        state.seekable = true;
+        state.chapters = vec![Chapter { time: 0., title: None }];
+        for (command, forwards) in [
+            ("seek 5", Some(true)),
+            ("no-osd seek  -1 exact", Some(false)),
+            ("show-text hi; seek -10 relative-percent", Some(false)),
+            ("add chapter -1", Some(false)),
+            ("seek 0 absolute", None),
+            ("seek 50 absolute-percent+exact", None),
+            ("seek", None),
+            ("add volume 2", None),
+            ("cycle pause", None),
+        ] {
+            assert_eq!(jump(command, &mut state), forwards, "{command}");
+        }
     }
 
     #[test]
