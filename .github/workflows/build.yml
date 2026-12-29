@@ -1,0 +1,51 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      # No restore-keys: the script keeps files that exist, so a partial match would ship old binaries.
+      - uses: actions/cache@v6
+        with:
+          path: runtime
+          key: runtime-${{ hashFiles('scripts/fetch-runtime.ps1') }}
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: ./scripts/fetch-runtime.ps1
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test -p karfunkel-core --locked
+      - run: ./scripts/package.ps1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: karfunkel-windows-x64
+          path: dist/*.zip
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: karfunkel-windows-x64
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        # Naming the zip fails the job when the tag and the version in Cargo.toml differ.
+        run: gh release create "$GITHUB_REF_NAME" "karfunkel-${GITHUB_REF_NAME#v}-windows-x64.zip" --draft --verify-tag --title "Karfunkel ${GITHUB_REF_NAME#v}" --generate-notes

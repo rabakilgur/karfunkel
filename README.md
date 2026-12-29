@@ -1,0 +1,85 @@
+# Karfunkel
+
+A small video player for Windows 11, built on [mpv](https://mpv.io). It plays what mpv plays and needs no setup: the player, ffmpeg and the upscaling shaders are all in the download.
+
+![Karfunkel playing a video](docs/screenshot.png)
+
+## Features
+
+- Plays practically every video and audio format
+- Controls that get out of the way, with thumbnails and chapter marks on the seek bar
+- Subtitle, audio and picture settings without editing config files
+- Optional upscaling with Anime4K, FSRCNNX, RAVU, KrigBilateral and adaptive sharpening
+- Converting a file to another container, codec or resolution
+- Sharing the current file with browsers on your local network
+
+## Download and run
+
+Karfunkel runs on 64-bit Windows 11.
+
+1. Download `karfunkel-<version>-windows-x64.zip` from the [releases](https://github.com/rabakilgur/karfunkel/releases).
+2. Unzip it anywhere.
+3. Start `karfunkel.exe`, then drop a video on the window. You can also pass files on the command line or use "Open with".
+
+There is no installer. The program is not code-signed, so Windows may warn you the first time you start it.
+
+## Keyboard shortcuts
+
+These are mpv's defaults.
+
+| Key | Action |
+| --- | --- |
+| Space, p | Play or pause |
+| Left, Right | Seek 5 seconds |
+| Down, Up | Seek 1 minute back or forward |
+| Shift+Left, Shift+Right | Seek exactly 1 second |
+| , . | One frame back or forward |
+| Page Down, Page Up | Previous or next chapter |
+| < > | Previous or next file |
+| 9, 0 | Volume down or up |
+| m | Mute |
+| [ ] | Play slower or faster |
+| Backspace | Normal speed |
+| j, J | Next or previous subtitle track |
+| # | Next audio track |
+| v | Show or hide subtitles |
+| z, x | Show subtitles earlier or later |
+| l | Set or clear an A-B loop |
+| s | Take a screenshot |
+| f | Fullscreen |
+| Esc | Leave fullscreen |
+| q | Quit |
+
+## Sharing
+
+Sharing is off until you start it. While it is on, other devices on your network can open the address Karfunkel shows and watch the current file in their browser. Files the browser cannot play are converted while they play.
+
+Sharing uses plain HTTP and has **no password**. Anyone who can reach your computer on the network can watch the shared file, so only share on networks you trust, and stop sharing when you are done. Windows may ask you to let Karfunkel through the firewall.
+
+## Configuration
+
+Settings are stored in `%APPDATA%\Karfunkel`. That folder is also mpv's configuration folder, so you can put an `mpv.conf`, an `input.conf` and `scripts` there. See the [mpv manual](https://mpv.io/manual/stable/).
+
+## Building from source
+
+You need:
+
+- [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows)
+- [Rust](https://rustup.rs) (the version in `rust-toolchain.toml` is installed automatically)
+- Visual Studio 2022 Build Tools with the C++ workload and a Windows 11 SDK
+
+```powershell
+git clone https://github.com/rabakilgur/karfunkel
+cd karfunkel
+.\scripts\fetch-runtime.ps1   # downloads libmpv and ffmpeg
+cargo run --release
+.\scripts\package.ps1         # builds the zip in dist\
+```
+
+## Licence and credits
+
+Karfunkel is free software under the [GNU General Public License, version 3 or later](LICENSE). Copyright (c) 2026 Robin Uhl.
+
+It stands on [mpv](https://mpv.io), [FFmpeg](https://ffmpeg.org), [GPUI](https://github.com/zed-industries/gpui), [hls.js](https://github.com/video-dev/hls.js) and the authors of the upscaling shaders. The thumbnails follow [thumbfast](https://github.com/po5/thumbfast). Details and source links are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
+The name is an old German word for a glowing red gemstone.

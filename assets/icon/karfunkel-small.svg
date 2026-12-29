@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- The same stone with four facets, for 24 px and below. -->
+  <defs>
+    <clipPath id="stone">
+      <path d="M16 30Q16 2 42 12L236 108Q262 128 236 148L42 244Q16 254 16 226Z"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#stone)">
+    <path fill="#ff7381" d="M0 0L256 128H176L64 72Z"/>
+    <path fill="#a50a30" d="M0 256L256 128H176L64 184Z"/>
+    <path fill="#cd1238" d="M0 0L64 72V184L0 256Z"/>
+    <path fill="#f0213f" d="M64 72L176 128L64 184Z"/>
+  </g>
+</svg>
