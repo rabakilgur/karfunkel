@@ -140,16 +140,20 @@ fn read_request(mut stream: &TcpStream, buffer: &mut Vec<u8>) -> io::Result<Opti
     Ok(request)
 }
 
-/// Whether `host` is an address or this computer's name, with or without a domain.
+/// The domains that routers give to home networks. A website cannot have a name in any of them.
+const HOME_DOMAINS: [&str; 8] = ["", "local", "lan", "home", "home.arpa", "internal", "localdomain", "fritz.box"];
+
+/// Whether `host` is an address or this computer's name, alone or in a home network's domain.
 ///
 /// A website could otherwise point its own name at this computer and read the file through its visitors' browsers.
 fn is_own_name(host: &str) -> bool {
     if host.parse::<IpAddr>().is_ok() || host.parse::<SocketAddr>().is_ok() || host.starts_with('[') {
         return true;
     }
-    let name = host.split([':', '.']).next().unwrap_or_default();
+    let host = host.split(':').next().unwrap_or_default().to_ascii_lowercase();
+    let (name, domain) = host.split_once('.').unwrap_or((&host, ""));
     let is_computer = env::var("COMPUTERNAME").is_ok_and(|computer| computer.eq_ignore_ascii_case(name));
-    is_computer || matches!(host.split(':').next(), Some("localhost"))
+    host == "localhost" || is_computer && HOME_DOMAINS.contains(&domain)
 }
 
 fn parse_request(head: &str) -> Option<Request> {

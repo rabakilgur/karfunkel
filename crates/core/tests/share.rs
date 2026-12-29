@@ -267,7 +267,8 @@ fn foreign_names_get_nothing() {
     for host in own.into_iter().chain([format!("{computer}.fritz.box:8080")]) {
         assert_eq!(get(&share, &file, &format!("Host: {host}\r\n")).status, 200, "{host}");
     }
-    for host in ["evil.example", "evil.example:80", "192.168.1.10.evil.example", ""] {
+    let foreign = ["evil.example".into(), "evil.example:80".into(), "192.168.1.10.evil.example".into(), "".into()];
+    for host in foreign.into_iter().chain([format!("{computer}.evil.example")]) {
         assert_eq!(get(&share, &file, &format!("Host: {host}\r\n")).status, 403, "{host}");
     }
 }
