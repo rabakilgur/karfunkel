@@ -188,7 +188,7 @@ impl Mpv {
         check(unsafe { (api().request_log_messages)(self.handle, level.as_ptr()) })
     }
 
-    /// Waits up to `timeout` seconds for the next event; a negative timeout waits forever.
+    /// Waits up to `timeout` seconds for the next event; a negative timeout waits forever. Another thread that is waiting has to finish first.
     pub fn wait_event(&self, timeout: f64) -> Event {
         let _guard = self.events.lock().unwrap_or_else(PoisonError::into_inner);
         // SAFETY: mpv returns a valid event that lives until the next call on this handle, which the guard holds off. Everything is copied out before returning.
