@@ -40,7 +40,7 @@ try {
         $web = Get-ChildItem 'crates\core\src\share' -Recurse -File
         $webLicenses = @($web | Where-Object Name -Match 'LICEN[CS]E')
         if (($web | Where-Object Name -Match '^hls.*\.js$') -and -not $webLicenses) { throw 'hls.js is bundled without its licence file' }
-        foreach ($file in $webLicenses) { Copy-Item $file.FullName (Join-Path $licenses "hls.js-$($file.Name)") }
+        foreach ($file in $webLicenses) { Copy-Item $file.FullName (Join-Path $licenses $file.Name) }
     }
 
     # The crates in the program, with the licence texts their packages carry.
