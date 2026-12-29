@@ -1,0 +1,55 @@
+[workspace]
+members = ["crates/core"]
+exclude = ["vendor"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/rabakilgur/karfunkel"
+
+[package]
+name = "karfunkel"
+description = "A small, fast video player for Windows, based on mpv"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow = "1"
+gpui = { version = "=0.3.0", default-features = false, features = ["windows-manifest"] }
+gpui_platform = "=0.3.0"
+karfunkel-core = { path = "crates/core" }
+raw-window-handle = "0.6"
+windows = { version = "0.62", features = [
+  "Foundation_Numerics",
+  "Graphics_Effects",
+  "System",
+  "Foundation",
+  "UI_Composition",
+  "UI_Composition_Desktop",
+  "Win32_Graphics_Direct2D",
+  "Win32_Graphics_Direct2D_Common",
+  "Win32_Graphics_Dxgi",
+  "Win32_System_WinRT",
+  "Win32_System_WinRT_Composition",
+  "Win32_System_WinRT_Graphics_Direct2D",
+  "Win32_UI_WindowsAndMessaging",
+] }
+windows-core = "0.62"
+windows-numerics = "0.3"
+
+# The dev profile keeps our code quick to build and everything else quick to run.
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.release]
+codegen-units = 1
+lto = "fat"
+panic = "abort"
+strip = true
+
+[patch.crates-io]
+gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
