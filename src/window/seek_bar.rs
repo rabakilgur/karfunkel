@@ -294,7 +294,7 @@ impl Render for SeekBar {
         let bar =
             canvas(|_, _, _| {}, move |bounds, (), window, _| positions.paint(bounds, grow, accent, seekable, window));
         let this = cx.entity().downgrade();
-        let area = drag_area("seek", 0., window, cx, move |position, phase, window, cx| {
+        let area = drag_area("seek", theme::MARGIN.into(), window, cx, move |position, phase, window, cx| {
             let _ = this.update(cx, |bar, cx| bar.drag(position.x, phase, window, cx));
         });
         let card = self.hover.zip(duration).map(|(position, duration)| self.card(position, duration, window, cx));
@@ -305,7 +305,8 @@ impl Render for SeekBar {
             .aria_numeric_value(time)
             .aria_max_numeric_value(duration.unwrap_or(0.))
             .h(theme::SEEK_BAR)
-            .mx(theme::MARGIN)
+            // The space beside the bar belongs to its ends, where a pointer pushed to the edge of the screen comes to rest.
+            .px(theme::MARGIN)
             .relative()
             .child(bar.size_full())
             .when(seekable, |element| {
