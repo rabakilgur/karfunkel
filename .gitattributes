@@ -4,3 +4,4 @@ assets/shaders/** -text
 /assets/shaders/** linguist-vendored
 /vendor/** linguist-vendored
 /crates/core/src/share/hls.light.min.js linguist-vendored
+/assets/library-licenses.txt linguist-vendored

@@ -2,25 +2,15 @@
 
 Karfunkel is licensed under GPL-3.0-or-later, see [LICENSE](LICENSE). It is built on the work listed here.
 
-## libmpv (libmpv-2.dll)
+## libmpv (libmpv-2.dll) and ffmpeg (ffmpeg.exe)
 
-[mpv](https://mpv.io) 0.42.0, GPL build, licensed under GPL-3.0-or-later. The file is taken unmodified from [libmpv-v0.42.0-x86_64-w64-mingw32-gpl.zip](https://github.com/mpv-player/mpv/releases/download/v0.42.0/libmpv-v0.42.0-x86_64-w64-mingw32-gpl.zip) in mpv's own release.
+[mpv](https://mpv.io) 0.42.0 and [FFmpeg](https://ffmpeg.org) 9.1, both licensed under GPL-3.0-or-later. libmpv contains FFmpeg too, at [baa68e6](https://github.com/FFmpeg/FFmpeg/commit/baa68e68b34e2de912eb7e94342cebd2545f05ed). Linked into both are the libraries of [FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds).
 
-Corresponding source:
+[This project's workflow](https://github.com/rabakilgur/karfunkel/blob/main/.github/workflows/runtime.yml) builds them from unmodified sources, except for one [later fix](https://github.com/FFmpeg/FFmpeg/commit/8538c65284488a4d6fb16e1a2f1624269b98e7bc) in FFmpeg and the patches of FFmpeg-Builds. The usual downloads are not used because they contain libdvdcss, which decrypts copy-protected DVDs, and in mpv's case libzvbi, parts of which are under GPL version 2 only and must not be combined with the rest.
 
-- mpv: [tag v0.42.0](https://github.com/mpv-player/mpv/tree/v0.42.0)
-- Build scripts: the job `mingw64-full` in [.github/workflows/build.yml](https://github.com/mpv-player/mpv/blob/v0.42.0/.github/workflows/build.yml), which runs [ci/build-mingw64-full.sh](https://github.com/mpv-player/mpv/blob/v0.42.0/ci/build-mingw64-full.sh). The [run that built the release](https://github.com/mpv-player/mpv/actions/runs/41936479105) is public; its `win64, gpl` job produced the zip with the hash that `scripts/fetch-runtime.ps1` checks.
-- FFmpeg, linked statically: [commit baa68e6](https://github.com/FFmpeg/FFmpeg/tree/baa68e68b34e2de912eb7e94342cebd2545f05ed), the version the library reports.
-- The other statically linked libraries and the toolchain come from the container image `ghcr.io/btbn/ffmpeg-builds/win64-gpl` (digest `sha256:146dd9a98dbd12705cc0c2c56d0bb81f83f2f02f1828c83cc08242e64b810fbd`), built by [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds/tree/c63bb308a1de656b425c132a8102f8fd5389afc5), whose `scripts.d` folder names the source and revision of each library. The image is no longer published and the revision it was built from is not recorded; the link shows the repository on the day of the build, 2026-11-04. The few libraries that mpv's build script fetches itself are listed in that script.
+The source code of both files and of every library in them is in [third-party-sources.tar](https://github.com/rabakilgur/karfunkel/releases/download/runtime-1/third-party-sources.tar) (1.0 GB). It has two lists that name the origin and exact revision of each part, and the scripts and patches used for building. Only the runtime libraries of the compilers are left out: GCC's come under the GCC Runtime Library Exception, Rust's under MIT or Apache-2.0.
 
-## ffmpeg (ffmpeg.exe)
-
-[FFmpeg](https://ffmpeg.org) 9.1, "essentials" build by [gyan.dev](https://www.gyan.dev/ffmpeg/builds/), licensed under GPL-3.0-or-later. The file is taken unmodified from [ffmpeg-9.1-essentials_build.7z](https://github.com/GyanD/codexffmpeg/releases/tag/9.1).
-
-Corresponding source:
-
-- FFmpeg: [commit 74e4393595](https://github.com/FFmpeg/FFmpeg/commit/74e4393595), as named by the release
-- Statically linked libraries: `licenses/ffmpeg-README.txt` in the download is the build's own readme. It ends with the version or commit of most of them, which their projects publish. It gives none for GnuTLS, GMP, libxml2, Fontconfig, libiconv, zlib, bzip2 and liblzma.
+The licence texts of all these libraries are in `licenses/library-licenses.txt` of the download, which is [assets/library-licenses.txt](https://github.com/rabakilgur/karfunkel/blob/main/assets/library-licenses.txt) in the repository.
 
 ## GPUI
 
@@ -32,7 +22,7 @@ Anime4K, FSRCNNX, RAVU, KrigBilateral and adaptive-sharpen, each under its own l
 
 ## hls.js
 
-The light build of [hls.js](https://github.com/video-dev/hls.js), licensed under Apache-2.0, is part of the web page that sharing serves. Its licence text is in the `licenses` folder of the download.
+The light build of [hls.js 1.7.5](https://github.com/video-dev/hls.js/tree/v1.7.5), licensed under Apache-2.0, is part of the web page that sharing serves. Its licence text is in the `licenses` folder of the download.
 
 ## thumbfast
 

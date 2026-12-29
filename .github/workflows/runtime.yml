@@ -1,0 +1,48 @@
+# Builds libmpv-2.dll and ffmpeg.exe and collects their source. The results are published by hand as the release runtime-<number>: the two programs zipped, from where scripts/fetch-runtime.ps1 takes them, and the sources, to which THIRD-PARTY-NOTICES.md links.
+name: Runtime
+
+on:
+  push:
+    branches-ignore: [main]
+    paths:
+      - .github/workflows/runtime.yml
+      - scripts/build-runtime.sh
+      - scripts/fetch-sources.sh
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  programs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    # Built from FFmpeg-Builds commit a6222845551dbde93de4ada2df6b9e3b0057830a. Only the newest image stays available, so a rebuild needs a newer one and its commit in build-runtime.sh and fetch-sources.sh.
+    container: ghcr.io/ffmpeg-builds/ffmpeg-builds/win64-gpl@sha256:edc5eadb142cc64aaa824cd8d1ae7e7475393e8e504ab960c0d1fe1b4cf1df84
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - run: ./scripts/build-runtime.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: programs
+          path: dist/*
+          if-no-files-found: error
+
+  sources:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends autoconf automake autopoint gettext libtool meson subversion
+          ./scripts/fetch-sources.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: third-party-sources
+          path: dist/third-party-sources.tar
+          compression-level: 0
+          if-no-files-found: error

@@ -51,4 +51,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         # Naming the zip fails the job when the tag and the version in Cargo.toml differ.
-        run: gh release create "$GITHUB_REF_NAME" "karfunkel-${GITHUB_REF_NAME#v}-windows-x64.zip" --draft --verify-tag --title "Karfunkel ${GITHUB_REF_NAME#v}" --generate-notes
+        run: |
+          gh release create "$GITHUB_REF_NAME" "karfunkel-${GITHUB_REF_NAME#v}-windows-x64.zip" --draft --verify-tag --title "Karfunkel ${GITHUB_REF_NAME#v}" --generate-notes \
+            --notes "Licences, and the source code of the bundled libmpv and ffmpeg: [third-party notices](https://github.com/$GH_REPO/blob/$GITHUB_REF_NAME/THIRD-PARTY-NOTICES.md)"
