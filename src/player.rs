@@ -369,18 +369,21 @@ fn connect(settings: &Settings) -> Result<(Mpv, bool, Defaults)> {
     mpv::load(&paths::runtime_dir())?;
     let directory = paths::config_dir();
     let directory = directory.to_string_lossy();
+    let local = std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from).join("Karfunkel");
     // Without a place for compiled shaders, heavy upscalers take over a second to appear.
-    let cache =
-        std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from).join(r"Karfunkel\shaders");
+    let cache = local.join("shaders");
     if let Err(error) = std::fs::create_dir_all(&cache) {
         log::warn!("no shader cache in {}: {error}", cache.display());
     }
-    let (cache, pictures) = (cache.to_string_lossy(), pictures_dir());
+    // mpv keeps the positions to resume at outside of `config-dir`, in a folder an installed mpv uses as well.
+    let positions = local.join("watch_later");
+    let (cache, positions, pictures) = (cache.to_string_lossy(), positions.to_string_lossy(), pictures_dir());
     let create = |config| {
         let config = [
             ("config", config),
             ("config-dir", &*directory),
             ("gpu-shader-cache-dir", &*cache),
+            ("watch-later-dir", &*positions),
             ("screenshot-dir", &*pictures),
         ];
         Mpv::new(&[&config, REQUIRED, DEFAULTS].concat())
