@@ -110,7 +110,11 @@ impl PlayerWindow {
         // mpv repeats keys itself, so what Windows repeats is dropped.
         if self.key.as_ref() != Some(&name) {
             self.release_key();
-            self.player.command(&["keydown", &name]);
+            if self.player.state(cx).replays(&name) {
+                self.player.toggle_pause(cx);
+            } else {
+                self.player.command(&["keydown", &name]);
+            }
             self.key = Some(name);
         }
     }

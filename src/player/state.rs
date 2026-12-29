@@ -274,12 +274,22 @@ impl State {
 
     /// Whether a key, as `input.conf` writes it, closes mpv.
     pub fn quits(&self, key: &str) -> bool {
+        self.command(key).is_some_and(|command| command.contains("quit"))
+    }
+
+    /// Whether a key would continue playback after the end, which mpv ignores.
+    pub fn replays(&self, key: &str) -> bool {
+        self.ended && self.command(key) == Some("cycle pause")
+    }
+
+    /// The command a key is bound to.
+    fn command(&self, key: &str) -> Option<&str> {
         let priority = |binding: &&Node| binding.get("priority").as_i64();
         let bindings =
             self.value("input-bindings").items().iter().filter(|binding| binding.get("key").as_str() == Some(key));
         // The one with the highest priority counts, and none below zero.
         let active = bindings.max_by_key(priority).filter(|binding| priority(binding) >= Some(0));
-        active.and_then(|binding| binding.get("cmd").as_str()).is_some_and(|command| command.contains("quit"))
+        active.and_then(|binding| binding.get("cmd").as_str())
     }
 
     /// The track of a kind that plays, or would play first, out of those in the file itself.
@@ -540,6 +550,18 @@ mod tests {
         assert!(!state.quits("Q"), "the user has changed it");
         assert!(!state.quits("ESC"), "inactive");
         assert!(!state.quits("x"));
+    }
+
+    #[test]
+    fn only_the_pause_key_plays_again_after_the_end() {
+        let binding =
+            |key: &str, command: &str| map(&[("key", key.into()), ("cmd", command.into()), ("priority", 1_i64.into())]);
+        let bindings = vec![binding("SPACE", "cycle pause"), binding("RIGHT", "seek 5")];
+        let mut state = applied("input-bindings", Node::Array(bindings));
+        assert!(!state.replays("SPACE"));
+        state.ended = true;
+        assert!(state.replays("SPACE"));
+        assert!(!state.replays("RIGHT"));
     }
 
     #[test]
