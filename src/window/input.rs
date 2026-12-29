@@ -188,6 +188,8 @@ impl PlayerWindow {
             || Self::pointer_on_controls(window);
         if !stay {
             self.controls.animate_to(0., theme::FADE_OUT);
+            // Space must not press a button that nobody sees.
+            window.focus(&self.focus, cx);
             if pointer_inside(window) {
                 native::hide_pointer();
             }
