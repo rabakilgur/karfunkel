@@ -49,7 +49,7 @@ pub fn pressed() -> Rgba {
 
 /// The seek bar's ground. Its buffered part and the way to the pointer add another layer of it each.
 pub fn track() -> Rgba {
-    rgba(0xffffff40)
+    rgba(0xffffff59)
 }
 
 pub fn border() -> Rgba {

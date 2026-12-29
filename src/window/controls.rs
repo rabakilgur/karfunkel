@@ -26,9 +26,11 @@ impl PlayerWindow {
         };
         let (playlist, fullscreen) = (state.playlist_count > 1, state.fullscreen);
         let total = state.length().map(time_text);
+        // The last frame starts a little before the end.
+        let now = state.length().filter(|_| state.ended).unwrap_or(state.time);
         let shown = match state.length() {
-            Some(duration) if self.show_remaining => format!("-{}", time_text(duration.floor() - state.time.floor())),
-            _ => time_text(state.time).to_string(),
+            Some(duration) if self.show_remaining => format!("-{}", time_text(duration.floor() - now.floor())),
+            _ => time_text(now).to_string(),
         };
         let time = total.map_or(shown.clone(), |total| format!("{shown} / {total}"));
 
@@ -42,7 +44,7 @@ impl PlayerWindow {
             .bottom_0()
             .left_0()
             .right_0()
-            .child(shade(px(132.), 0.7, false))
+            .child(shade(px(148.), 0.8, false))
             .child(
                 div()
                     .id("controls")

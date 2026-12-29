@@ -49,6 +49,8 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("d3d11-composition-size", "1120x630"),
     ("hwdec", "auto"),
     ("keep-open", "yes"),
+    // Seeking back from the end plays on.
+    ("keep-open-pause", "no"),
     ("input-default-bindings", "yes"),
     ("osd-font", "Segoe UI"),
     // The window sets the size and the margins in real pixels, so the text stays small in a large window.
