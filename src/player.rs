@@ -34,6 +34,8 @@ use state::{OBSERVED, State};
 const REQUIRED: &[(&str, &str)] = &[
     ("vo", "gpu-next"),
     ("gpu-api", "d3d11"),
+    ("gpu-context", "d3d11"),
+    ("d3d11-flip", "yes"),
     ("d3d11-output-mode", "composition"),
     ("force-window", "immediate"),
     ("idle", "yes"),
