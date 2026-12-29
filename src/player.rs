@@ -109,6 +109,15 @@ impl Player {
             cx.update(|cx| cx.quit());
         })
         .detach();
+        // Windows also ends the app when it shuts down. mpv then still has to save the position.
+        let link = self.link.clone();
+        cx.on_app_quit(move |_| {
+            let running = !matches!(*link.connection(), Connection::Closed);
+            link.send(Request::Command(vec!["quit".into()]));
+            let updates = link.updates.clone();
+            async move { while running && updates.recv().await.is_ok() {} }
+        })
+        .detach();
     }
 
     pub fn state<'a>(&self, cx: &'a App) -> &'a State {
