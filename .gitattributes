@@ -1,2 +1,6 @@
 # Third-party shaders and licence texts stay byte-identical to upstream.
 assets/shaders/** -text
+# Not counted as our code on GitHub.
+/assets/shaders/** linguist-vendored
+/vendor/** linguist-vendored
+/crates/core/src/share/hls.light.min.js linguist-vendored
