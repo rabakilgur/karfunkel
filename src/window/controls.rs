@@ -1,0 +1,196 @@
+//! The buttons below the seek bar.
+
+use gpui::{
+    AnimationExt as _, AnyElement, Context, IntoElement, Pixels, SharedString, SpringAnimation, Window, div,
+    prelude::*, px,
+};
+
+use super::{PlayerWindow, shade};
+use crate::{
+    icons,
+    menus::{self, Anchor, Menu, Page},
+    theme,
+    widgets::{Slider, icon_button, pointer_inside},
+};
+
+const PADDING: f32 = 6.;
+const VOLUME_WIDTH: f32 = 84.;
+
+impl PlayerWindow {
+    pub(super) fn controls(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let state = self.player.state(cx);
+        let (glyph, label) = match (state.ended, state.playing()) {
+            (true, _) => (icons::REPLAY, "Play again"),
+            (_, true) => (icons::PAUSE, "Pause"),
+            _ => (icons::PLAY, "Play"),
+        };
+        let (playlist, fullscreen) = (state.playlist_count > 1, state.fullscreen);
+        let total = state.length().map(time_text);
+        let shown = match state.length() {
+            Some(duration) if self.show_remaining => format!("-{}", time_text(duration.floor() - state.time.floor())),
+            _ => time_text(state.time).to_string(),
+        };
+        let time = total.map_or(shown.clone(), |total| format!("{shown} / {total}"));
+
+        // The time is the first thing to go when there is no room. The buttons fit into the smallest window.
+        let buttons = if playlist { 8. } else { 7. };
+        let volume = if self.volume_open { VOLUME_WIDTH } else { 0. };
+        let taken = px(buttons * f32::from(theme::BUTTON) + volume + 2. * PADDING + time.len() as f32 * 6. + 16.);
+
+        div()
+            .absolute()
+            .bottom_0()
+            .left_0()
+            .right_0()
+            .child(shade(px(132.), 0.7, false))
+            .child(
+                div()
+                    .id("controls")
+                    // The wheel still changes the volume here.
+                    .block_mouse_except_scroll()
+                    .relative()
+                    .child(self.seek_bar.clone())
+                    .child(
+                        div()
+                            .h(theme::CONTROL_ROW)
+                            .px(px(PADDING))
+                            .flex()
+                            .items_start()
+                            .child(icon_button("play", glyph, label, window).on_click(cx.listener(|this, _, _, cx| {
+                                this.player.toggle_pause(cx);
+                            })))
+                            .when(playlist, |row| {
+                                row.child(
+                                    icon_button("next", icons::NEXT, "Next", window)
+                                        .on_click(cx.listener(|this, _, _, _| this.player.command(&["playlist-next"]))),
+                                )
+                            })
+                            .child(self.volume(window, cx))
+                            .when(taken < window.viewport_size().width, |row| {
+                                row.child(
+                                    div()
+                                        .id("time")
+                                        .h(theme::BUTTON)
+                                        .px(px(8.))
+                                        .flex()
+                                        .items_center()
+                                        .whitespace_nowrap()
+                                        .text_size(px(13.))
+                                        .child(time)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.show_remaining = !this.show_remaining;
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                            .child(div().flex_1())
+                            .child(self.menu_button(4, icons::SUBTITLES, "Subtitles", menus::subtitles, window, cx))
+                            .child(self.menu_button(3, icons::AUDIO, "Audio", menus::audio, window, cx))
+                            .child(self.menu_button(2, icons::PICTURE, "Picture", menus::picture, window, cx))
+                            .child(self.menu_button(1, icons::MENU, "Menu", menus::main, window, cx))
+                            .child({
+                                let (glyph, label) = if fullscreen {
+                                    (icons::LEAVE_FULLSCREEN, "Leave fullscreen")
+                                } else {
+                                    (icons::FULLSCREEN, "Fullscreen")
+                                };
+                                icon_button("fullscreen", glyph, label, window).on_click(
+                                    cx.listener(|this, _, _, _| this.player.command(&["cycle", "fullscreen"])),
+                                )
+                            }),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// A button that opens a popover above itself. `index` counts the buttons from the right.
+    fn menu_button(
+        &self,
+        index: usize,
+        glyph: &'static str,
+        label: &'static str,
+        page: fn(&mut Menu, &mut Window, &mut Context<Menu>) -> Page,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let right = px(PADDING) + theme::BUTTON * index as f32;
+        let open = self.menu.as_ref().is_some_and(|menu| {
+            let menu = menu.read(cx);
+            menu.button() == Some(right) && !menu.closing()
+        });
+        icon_button(label, glyph, label, window).when(open, |button| button.bg(theme::hover())).on_click(cx.listener(
+            move |this, _, window, cx| {
+                if open {
+                    this.close_menu(cx);
+                } else {
+                    this.open_menu(Anchor::Button { right }, page, window, cx);
+                }
+            },
+        ))
+    }
+
+    fn volume(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let state = self.player.state(cx);
+        let volume = if state.muted { 0. } else { state.volume };
+        let glyph = match volume {
+            0. => icons::VOLUME_MUTED,
+            ..34. => icons::VOLUME_LOW,
+            ..67. => icons::VOLUME_MEDIUM,
+            _ => icons::VOLUME_HIGH,
+        };
+        let player = self.player.clone();
+        let slider = Slider::new("Volume", (0., 100.), volume, 1., move |volume, _, _| {
+            player.set("volume", volume);
+            player.set("mute", false);
+        });
+        let open = self.volume_open && pointer_inside(window);
+        div()
+            .id("volume-group")
+            .flex()
+            .items_center()
+            .on_hover(cx.listener(|this, hovered, _, cx| {
+                this.volume_open = *hovered;
+                cx.notify();
+            }))
+            .child(
+                icon_button("mute", glyph, if state.muted { "Unmute" } else { "Mute" }, window)
+                    .on_click(cx.listener(|this, _, _, _| this.player.command(&["cycle", "mute"]))),
+            )
+            .child(
+                div()
+                    .h(theme::BUTTON)
+                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .child(div().flex_none().w(px(VOLUME_WIDTH)).pl(px(4.)).pr(px(6.)).child(slider))
+                    .with_spring(
+                        "volume-width",
+                        SpringAnimation::new(theme::SPRING).to(if open { VOLUME_WIDTH } else { 0. }).with_epsilon(0.5),
+                        |slider, width: f32| slider.w(px(width.max(0.))).opacity((width / VOLUME_WIDTH).clamp(0., 1.)),
+                    ),
+            )
+    }
+
+    pub(super) fn seek_bar_width(window: &Window) -> Pixels {
+        window.viewport_size().width - theme::MARGIN * 2.
+    }
+}
+
+/// A time in seconds as `12:04`, or `1:02:03` from one hour on.
+pub fn time_text(seconds: f64) -> SharedString {
+    let seconds = seconds.max(0.) as u64;
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if hours > 0 { format!("{hours}:{minutes:02}:{seconds:02}") } else { format!("{minutes}:{seconds:02}") }.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times_are_short() {
+        for (seconds, text) in [(-1., "0:00"), (9.99, "0:09"), (724., "12:04"), (3599.5, "59:59"), (3723., "1:02:03")] {
+            assert_eq!(time_text(seconds), text);
+        }
+    }
+}

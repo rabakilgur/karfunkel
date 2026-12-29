@@ -1,0 +1,41 @@
+use gpui::{Div, ElementId, Role, SharedString, Stateful, Window, div, prelude::*, px};
+
+use super::pointer_inside;
+use crate::{icons, theme};
+
+/// A glyph from `icons`, centred in a square of its own size.
+pub fn icon(glyph: &'static str, size: f32) -> Div {
+    div()
+        .flex_none()
+        .size(px(size))
+        .flex()
+        .items_center()
+        .justify_center()
+        .font_family(icons::FONT)
+        .text_size(px(size))
+        .line_height(px(size))
+        .child(glyph)
+}
+
+/// A square button in the control row. `label` is for screen readers.
+pub fn icon_button(
+    id: impl Into<ElementId>,
+    glyph: &'static str,
+    label: impl Into<SharedString>,
+    window: &Window,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .flex_none()
+        .size(theme::BUTTON)
+        .rounded(px(6.))
+        .flex()
+        .items_center()
+        .justify_center()
+        // Windows does not report where the pointer went when it leaves, so the last button would stay lit.
+        .when(pointer_inside(window), |button| button.hover(|style| style.bg(theme::hover())))
+        .active(|style| style.bg(theme::pressed()))
+        .child(icon(glyph, 17.))
+}

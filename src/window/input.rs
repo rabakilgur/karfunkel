@@ -1,0 +1,166 @@
+//! What the pointer and the keyboard do on the video, and when the controls hide.
+
+use std::time::{Duration, Instant};
+
+use gpui::{
+    Context, Div, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection,
+    ScrollDelta, ScrollEvent, Stateful, Window, prelude::*,
+};
+
+use super::{PlayerWindow, keys::mpv_key, native};
+use crate::{
+    menus::{self, Anchor},
+    theme,
+    widgets::pointer_inside,
+};
+
+/// How far the pointer may move during a click.
+const SLACK: f64 = 4.;
+/// How long a click waits for a second one before it pauses. Shorter than the double-click time of Windows: after a slower second click the pause is taken back.
+const CLICK_DELAY: Duration = Duration::from_millis(200);
+
+impl PlayerWindow {
+    pub(super) fn with_input(&self, root: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+        root.on_mouse_move(cx.listener(Self::mouse_move))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_mouse_up(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseUpEvent, window, cx| {
+                    this.open_menu(Anchor::Pointer(event.position), menus::main, window, cx);
+                }),
+            )
+            .on_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, _| {
+                let name = match event.button {
+                    MouseButton::Middle => "MBTN_MID",
+                    MouseButton::Navigate(NavigationDirection::Back) => "MBTN_BACK",
+                    MouseButton::Navigate(NavigationDirection::Forward) => "MBTN_FORWARD",
+                    MouseButton::Left | MouseButton::Right => return,
+                };
+                this.player.command(&["keypress", name]);
+            }))
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, _| {
+                let notches = match event.delta {
+                    // Windows scrolls three lines for one notch of the wheel.
+                    ScrollDelta::Lines(lines) => lines.y / 3.,
+                    ScrollDelta::Pixels(pixels) => f32::from(pixels.y) / 60.,
+                };
+                let name = if notches > 0. { "WHEEL_UP" } else { "WHEEL_DOWN" };
+                if notches != 0. {
+                    this.player.command(&["keypress", name, &format!("{:.3}", notches.abs().min(1.))]);
+                }
+            }))
+            .on_key_down(cx.listener(Self::key_down))
+            .on_key_up(cx.listener(|this, _, _, _| this.release_key()))
+    }
+
+    fn mouse_down(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        // A click that closes a popover does nothing else.
+        if self.menu.is_some() {
+            return;
+        }
+        self.press = Some(event.position);
+        if event.click_count.is_multiple_of(2) && !self.player.state(cx).idle {
+            self.press = None;
+            self.click = None;
+            if std::mem::take(&mut self.click_done) {
+                self.player.toggle_pause(cx);
+            }
+            self.player.command(&["cycle", "fullscreen"]);
+        }
+    }
+
+    fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, _: &mut Context<Self>) {
+        if let Some(press) = self.press
+            && (event.position - press).magnitude() > SLACK
+        {
+            self.press = None;
+            if !window.is_fullscreen() {
+                native::drag(self.handle);
+            }
+        }
+    }
+
+    fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.press.take().is_none() || self.player.state(cx).idle {
+            return;
+        }
+        self.click_done = false;
+        self.click = Some(cx.spawn(async |this, cx| {
+            cx.background_executor().timer(CLICK_DELAY).await;
+            let _ = this.update(cx, |this, cx| {
+                this.player.toggle_pause(cx);
+                this.click_done = true;
+            });
+        }));
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = mpv_key(&event.keystroke) else {
+            return;
+        };
+        cx.stop_propagation();
+        if event.keystroke.key == "escape" && self.menu.is_some() {
+            return self.close_menu(cx);
+        }
+        // mpv repeats keys itself, so what Windows repeats is dropped.
+        if self.key.as_ref() != Some(&name) {
+            self.release_key();
+            self.player.command(&["keydown", &name]);
+            self.key = Some(name);
+        }
+    }
+
+    pub(super) fn release_key(&mut self) {
+        if self.key.take().is_some() {
+            self.player.command(&["keyup"]);
+        }
+    }
+
+    /// Shows the controls and hides them again after a while without another call.
+    pub(super) fn show_controls(&mut self, hide_after: Duration, window: &mut Window, cx: &mut Context<Self>) {
+        if self.controls.target() < 1. {
+            self.controls.animate_to(1., theme::FADE_IN);
+            cx.notify();
+        }
+        let hide_at = Instant::now() + hide_after;
+        // A running timer notices a later time by itself.
+        let running = self.hiding.is_some() && hide_at >= self.hide_at;
+        self.hide_at = hide_at;
+        if !running {
+            self.hiding = Some(cx.spawn_in(window, async |this, cx| {
+                while let Ok(Some(left)) = this.update_in(cx, Self::hide_controls) {
+                    cx.background_executor().timer(left).await;
+                }
+            }));
+        }
+    }
+
+    /// Hides the controls when it is time, else returns how long to wait.
+    fn hide_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Duration> {
+        let left = self.hide_at.saturating_duration_since(Instant::now());
+        if !left.is_zero() {
+            return Some(left);
+        }
+        self.hiding = None;
+        // Whatever ends one of these reasons to stay calls `show_controls` again.
+        let stay = !self.player.state(cx).playing()
+            || self.menu.as_ref().is_some_and(|menu| !menu.read(cx).closing())
+            || self.seek_bar.read(cx).dragging()
+            || Self::pointer_on_controls(window);
+        if !stay {
+            self.controls.animate_to(0., theme::FADE_OUT);
+            if pointer_inside(window) {
+                native::hide_pointer();
+            }
+            cx.notify();
+        }
+        None
+    }
+
+    fn pointer_on_controls(window: &Window) -> bool {
+        let y = window.mouse_position().y;
+        let bottom = window.viewport_size().height - theme::CONTROL_ROW - theme::SEEK_BAR;
+        pointer_inside(window) && (y < theme::TITLE_BAR || y > bottom)
+    }
+}

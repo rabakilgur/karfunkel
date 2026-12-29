@@ -1,0 +1,158 @@
+//! Keeps the window and mpv in step: size, display, picture and the states that both can change.
+
+use gpui::{App, Context, Pixels, Window};
+use windows::Win32::UI::WindowsAndMessaging::{SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE};
+
+use super::{PlayerWindow, native};
+use crate::{
+    player::state::{State, TrackKind},
+    theme,
+    video_layer::VideoLayer,
+};
+
+/// What mpv's properties want the window to be.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Wanted {
+    fullscreen: bool,
+    pinned: bool,
+    maximized: bool,
+    minimized: bool,
+}
+
+impl Wanted {
+    fn of(state: &State) -> Self {
+        let State { fullscreen, pinned, maximized, minimized, .. } = *state;
+        Self { fullscreen, pinned, maximized, minimized }
+    }
+}
+
+impl PlayerWindow {
+    /// mpv is told about the display, as it has no window of its own to look at.
+    pub(super) fn send_refresh_rate(&self, window: &Window, cx: &App) {
+        if let Some(interval) = window.refresh_interval(cx) {
+            self.player.set("display-fps-override", 1. / interval.as_secs_f64());
+        }
+    }
+
+    /// Brings mpv up to date with the window.
+    pub(super) fn window_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let minimized = native::is_minimized(self.handle);
+        if minimized != self.minimized {
+            self.minimized = minimized;
+            self.player.set("window-minimized", minimized);
+        }
+        // Neither of these windows knows whether it was maximized before.
+        let maximized = if minimized || window.is_fullscreen() { self.maximized } else { window.is_maximized() };
+        if maximized != self.maximized {
+            self.maximized = maximized;
+            self.player.set("window-maximized", maximized);
+        }
+
+        let scale = window.scale_factor();
+        if scale != self.scale {
+            self.scale = scale;
+            let pixels = |length: f32| i64::from((length * scale).round() as i32);
+            self.player.set("osd-font-size", pixels(18.));
+            self.player.set("osd-outline-size", f64::from(scale));
+            self.player.set("osd-margin-x", pixels(16.));
+            self.player.set("osd-margin-y", pixels(f32::from(theme::TITLE_BAR) + 8.));
+        }
+        let viewport = window.viewport_size();
+        let pixels = |length: Pixels| (f32::from(length) * scale).round() as u32;
+        let size = (pixels(viewport.width), pixels(viewport.height));
+        if size != self.size && size.0 > 0 && size.1 > 0 {
+            self.size = size;
+            self.player.set("d3d11-composition-size", format!("{}x{}", size.0, size.1));
+            self.update_layer(|layer| layer.resize(size.0 as f32, size.1 as f32));
+        }
+        cx.notify();
+    }
+
+    /// Keeps the subtitles above the controls while those are visible.
+    pub(super) fn lift_subtitles(&mut self, window: &Window) {
+        let covered = theme::CONTROL_ROW + theme::SEEK_BAR;
+        // mpv counts as if the window were 720 pixels high.
+        let lift = if self.controls.target() > 0. { covered / window.viewport_size().height * 720. } else { 0. };
+        if lift as i64 != self.lift {
+            self.lift = lift as i64;
+            self.player.set("sub-margin-y-offset", self.lift);
+        }
+    }
+
+    pub(super) fn update_layer(&mut self, update: impl FnOnce(&mut VideoLayer) -> anyhow::Result<()>) {
+        if let Some(layer) = &mut self.layer
+            && let Err(error) = update(layer)
+        {
+            log::error!("video layer: {error:#}");
+        }
+    }
+
+    /// Brings the window up to date with mpv.
+    pub(super) fn player_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.player.state(cx);
+        let (idle, playing, visible) = (state.idle, state.playing(), state.shows_video());
+        let moving = state.track(TrackKind::Video).is_some_and(|track| !track.still);
+        let swap_chain = state.swap_chain;
+        let title = if idle || state.title.is_empty() { "Karfunkel" } else { &state.title };
+        if self.title != title {
+            self.title = title.to_owned();
+            window.set_window_title(title);
+        }
+
+        // Only what changes at mpv's end counts: until it has heard of a change of the window, it reports the old state.
+        let wanted = Wanted::of(state);
+        let before = std::mem::replace(&mut self.wanted, wanted);
+        if wanted.fullscreen != before.fullscreen {
+            window.toggle_fullscreen();
+        }
+        if wanted.pinned != before.pinned {
+            native::pin(self.handle, wanted.pinned);
+        }
+        if wanted.maximized != before.maximized && wanted.maximized != self.maximized {
+            self.maximized = wanted.maximized;
+            native::show(self.handle, if wanted.maximized { SW_MAXIMIZE } else { SW_RESTORE });
+        }
+        if wanted.minimized != before.minimized && wanted.minimized != self.minimized {
+            self.minimized = wanted.minimized;
+            native::show(self.handle, if wanted.minimized { SW_MINIMIZE } else { SW_RESTORE });
+        }
+
+        if swap_chain != self.swap_chain {
+            self.swap_chain = swap_chain;
+            if let Some(address) = swap_chain {
+                self.show_swap_chain(address);
+            }
+        }
+        if visible != self.visible {
+            self.visible = visible;
+            self.update_layer(|layer| layer.set_visible(visible));
+        }
+
+        let awake = (playing, playing && moving);
+        if awake != self.awake {
+            self.awake = awake;
+            native::stay_awake(awake.0, awake.1);
+        }
+        if playing != self.playing {
+            self.playing = playing;
+            // Appears when paused, and starts the countdown when playing.
+            self.show_controls(theme::HIDE_AFTER, window, cx);
+        }
+    }
+
+    fn show_swap_chain(&mut self, address: i64) {
+        if self.layer.is_none() {
+            match VideoLayer::new(self.handle) {
+                Ok(layer) => self.layer = Some(layer),
+                Err(error) => return log::error!("video layer: {error:#}"),
+            }
+        }
+        let ((width, height), visible) = (self.size, self.visible);
+        self.update_layer(|layer| {
+            layer.set_visible(visible)?;
+            layer.resize(width as f32, height as f32)?;
+            // SAFETY: mpv has just reported it, and keeps it until it reports another one.
+            unsafe { layer.set_swap_chain(address) }
+        });
+    }
+}

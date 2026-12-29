@@ -1,0 +1,366 @@
+//! What is known about the player, folded from mpv's properties.
+
+use std::collections::HashMap;
+
+use karfunkel_core::mpv::Node;
+
+/// The properties mpv reports. Those without a field of their own in `State` end up in `State::value`.
+pub const OBSERVED: &[&str] = &[
+    "idle-active",
+    "path",
+    "media-title",
+    "metadata/by-key/artist",
+    "duration",
+    "time-pos",
+    "demuxer-cache-time",
+    "demuxer-via-network",
+    "seekable",
+    "pause",
+    "eof-reached",
+    "paused-for-cache",
+    "volume",
+    "mute",
+    "speed",
+    "loop-file",
+    "chapter-list",
+    "track-list",
+    "playlist-count",
+    "fullscreen",
+    "ontop",
+    "window-maximized",
+    "window-minimized",
+    "display-swapchain",
+];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct State {
+    /// Nothing is open.
+    pub idle: bool,
+    /// The current file has shown its first frame or played its first sound.
+    pub started: bool,
+    pub path: Option<String>,
+    pub title: String,
+    pub artist: Option<String>,
+    /// In seconds, like all times. Use `length` for what is shown.
+    duration: Option<f64>,
+    /// Only kept current while `Player::show_time` asks for it.
+    pub time: f64,
+    /// How far a network file is loaded.
+    pub buffered: Option<f64>,
+    pub network: bool,
+    pub seekable: bool,
+    pub paused: bool,
+    /// Playback stopped on the last frame.
+    pub ended: bool,
+    /// Playback waits for the network.
+    pub buffering: bool,
+    /// In percent; mpv allows more than 100.
+    pub volume: f64,
+    pub muted: bool,
+    pub speed: f64,
+    pub repeat: bool,
+    pub chapters: Vec<Chapter>,
+    pub tracks: Vec<Track>,
+    pub playlist_count: i64,
+    pub fullscreen: bool,
+    pub pinned: bool,
+    pub maximized: bool,
+    pub minimized: bool,
+    /// The address of mpv's `IDXGISwapChain`.
+    pub swap_chain: Option<i64>,
+    values: HashMap<String, Node>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Chapter {
+    pub time: f64,
+    pub title: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrackKind {
+    Video,
+    Audio,
+    Subtitles,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Track {
+    /// What mpv's `vid`, `aid` and `sid` take.
+    pub id: i64,
+    pub kind: TrackKind,
+    pub title: Option<String>,
+    pub language: Option<String>,
+    pub selected: bool,
+    /// A cover rather than a video.
+    pub still: bool,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            idle: true,
+            started: false,
+            path: None,
+            title: String::new(),
+            artist: None,
+            duration: None,
+            time: 0.,
+            buffered: None,
+            network: false,
+            seekable: false,
+            paused: false,
+            ended: false,
+            buffering: false,
+            volume: 100.,
+            muted: false,
+            speed: 1.,
+            repeat: false,
+            chapters: Vec::new(),
+            tracks: Vec::new(),
+            playlist_count: 0,
+            fullscreen: false,
+            pinned: false,
+            maximized: false,
+            minimized: false,
+            swap_chain: None,
+            values: HashMap::new(),
+        }
+    }
+}
+
+impl State {
+    /// Takes in one property as mpv reports it. An unavailable one is `Node::None`.
+    pub fn apply(&mut self, name: &str, value: Node) {
+        let flag = value.as_bool().unwrap_or(false);
+        let text = || value.as_str().filter(|text| !text.is_empty()).map(str::to_owned);
+        match name {
+            "idle-active" => self.idle = flag,
+            "path" => self.path = text(),
+            "media-title" => self.title = text().unwrap_or_default(),
+            "metadata/by-key/artist" => self.artist = text(),
+            "duration" => self.duration = value.as_f64().filter(|duration| *duration > 0.),
+            // The position disappears for a moment between files and during some seeks; the last one stays until then.
+            "time-pos" => self.time = value.as_f64().unwrap_or(self.time).max(0.),
+            "demuxer-cache-time" => self.buffered = value.as_f64(),
+            "demuxer-via-network" => self.network = flag,
+            "seekable" => self.seekable = flag,
+            "pause" => self.paused = flag,
+            "eof-reached" => self.ended = flag,
+            "paused-for-cache" => self.buffering = flag,
+            "volume" => self.volume = value.as_f64().unwrap_or(self.volume),
+            "mute" => self.muted = flag,
+            "speed" => self.speed = value.as_f64().unwrap_or(1.),
+            // `inf`, a number of repeats, or `no`, which mpv may send as a flag.
+            "loop-file" => self.repeat = value.as_str().is_some_and(|value| value != "no") || value.as_i64().is_some(),
+            "chapter-list" => self.chapters = value.items().iter().filter_map(Chapter::from_node).collect(),
+            "track-list" => self.tracks = value.items().iter().filter_map(Track::from_node).collect(),
+            "playlist-count" => self.playlist_count = value.as_i64().unwrap_or(0),
+            "fullscreen" => self.fullscreen = flag,
+            "ontop" => self.pinned = flag,
+            "window-maximized" => self.maximized = flag,
+            "window-minimized" => self.minimized = flag,
+            "display-swapchain" => self.swap_chain = value.as_i64().filter(|address| *address != 0),
+            _ => {
+                self.values.insert(name.to_owned(), value);
+            }
+        }
+    }
+
+    /// Forgets the last file when the next one starts.
+    pub fn start_file(&mut self) {
+        self.started = false;
+        self.time = 0.;
+        self.buffered = None;
+    }
+
+    /// The last value of an observed property that has no field of its own.
+    #[expect(dead_code, reason = "for the menus")]
+    pub fn value(&self, name: &str) -> &Node {
+        self.values.get(name).unwrap_or(&Node::None)
+    }
+
+    /// The selected track of a kind.
+    pub fn track(&self, kind: TrackKind) -> Option<&Track> {
+        self.tracks.iter().find(|track| track.kind == kind && track.selected)
+    }
+
+    /// How long the file is. Live streams have no length; mpv only says how much of them has arrived.
+    pub fn length(&self) -> Option<f64> {
+        self.duration.filter(|_| self.seekable || !self.network)
+    }
+
+    /// Whether something moves on screen, or makes a sound.
+    pub fn playing(&self) -> bool {
+        !self.idle && !self.paused && !self.ended
+    }
+
+    /// Whether mpv has a picture to show: a video or a cover.
+    pub fn shows_video(&self) -> bool {
+        !self.idle && self.started && self.swap_chain.is_some() && self.track(TrackKind::Video).is_some()
+    }
+
+    /// The chapter playing at `time`.
+    pub fn chapter_at(&self, time: f64) -> Option<&Chapter> {
+        self.chapters.iter().rev().find(|chapter| chapter.time <= time)
+    }
+}
+
+impl Chapter {
+    fn from_node(node: &Node) -> Option<Self> {
+        let title = node.get("title").as_str().filter(|title| !title.is_empty()).map(str::to_owned);
+        Some(Self { time: node.get("time").as_f64()?, title })
+    }
+}
+
+impl Track {
+    fn from_node(node: &Node) -> Option<Self> {
+        let text = |key| node.get(key).as_str().map(str::to_owned);
+        let flag = |key| node.get(key).as_bool().unwrap_or(false);
+        Some(Self {
+            id: node.get("id").as_i64()?,
+            kind: match node.get("type").as_str()? {
+                "video" => TrackKind::Video,
+                "audio" => TrackKind::Audio,
+                "sub" => TrackKind::Subtitles,
+                _ => return None,
+            },
+            title: text("title"),
+            language: text("lang"),
+            selected: flag("selected"),
+            still: flag("image") || flag("albumart"),
+        })
+    }
+}
+
+/// Whether moving from one position to another shows on screen: another second in the time, or another pixel on the seek bar.
+pub fn time_shows(before: f64, after: f64, seconds_per_pixel: f64) -> bool {
+    before.floor() != after.floor() || (before / seconds_per_pixel).floor() != (after / seconds_per_pixel).floor()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn applied(name: &str, value: impl Into<Node>) -> State {
+        let mut state = State::default();
+        state.apply(name, value.into());
+        state
+    }
+
+    fn map(entries: &[(&str, Node)]) -> Node {
+        Node::Map(entries.iter().map(|(key, value)| ((*key).to_owned(), value.clone())).collect())
+    }
+
+    #[test]
+    fn flags_follow_mpv_and_fall_back_to_off() {
+        type Field = fn(&State) -> bool;
+        let fields: [(&str, Field); 12] = [
+            ("idle-active", |state| state.idle),
+            ("demuxer-via-network", |state| state.network),
+            ("seekable", |state| state.seekable),
+            ("pause", |state| state.paused),
+            ("eof-reached", |state| state.ended),
+            ("paused-for-cache", |state| state.buffering),
+            ("mute", |state| state.muted),
+            ("fullscreen", |state| state.fullscreen),
+            ("ontop", |state| state.pinned),
+            ("window-maximized", |state| state.maximized),
+            ("window-minimized", |state| state.minimized),
+            ("loop-file", |state| state.repeat),
+        ];
+        for (name, field) in fields {
+            let on = if name == "loop-file" { Node::from("inf") } else { Node::Flag(true) };
+            let mut state = applied(name, on);
+            assert!(field(&state), "{name}");
+            state.apply(name, Node::None);
+            assert!(!field(&state), "{name}");
+        }
+        assert!(!applied("loop-file", "no").repeat);
+        assert!(applied("loop-file", 3_i64).repeat);
+    }
+
+    #[test]
+    fn numbers_and_texts() {
+        assert_eq!(applied("path", "C:/a.mp4").path.as_deref(), Some("C:/a.mp4"));
+        assert_eq!(applied("path", Node::None).path, None);
+        assert_eq!(applied("media-title", "Größe").title, "Größe");
+        assert_eq!(applied("metadata/by-key/artist", "Jemand").artist.as_deref(), Some("Jemand"));
+        assert_eq!(applied("duration", 12.5).duration, Some(12.5));
+        assert_eq!(applied("duration", 0.).duration, None, "a live stream");
+        assert_eq!(applied("demuxer-cache-time", 7_i64).buffered, Some(7.));
+        assert_eq!(applied("volume", 130.).volume, 130.);
+        assert_eq!(applied("speed", 1.5).speed, 1.5);
+        assert_eq!(applied("speed", Node::None).speed, 1.);
+        assert_eq!(applied("playlist-count", 3_i64).playlist_count, 3);
+        assert_eq!(applied("display-swapchain", 42_i64).swap_chain, Some(42));
+        assert_eq!(applied("display-swapchain", Node::None).swap_chain, None);
+        assert_eq!(applied("sub-delay", 0.5).values["sub-delay"], Node::Double(0.5));
+    }
+
+    #[test]
+    fn position_survives_a_gap_but_not_the_next_file() {
+        let mut state = applied("time-pos", 61.5);
+        state.apply("time-pos", Node::None);
+        assert_eq!(state.time, 61.5);
+        state.apply("time-pos", Node::Double(-0.04));
+        assert_eq!(state.time, 0.);
+        state.apply("time-pos", Node::Double(9.));
+        state.started = true;
+        state.start_file();
+        assert_eq!((state.time, state.started), (0., false));
+    }
+
+    #[test]
+    fn live_streams_have_no_length() {
+        let mut state = applied("duration", 6.);
+        assert_eq!(state.length(), Some(6.));
+        state.apply("demuxer-via-network", true.into());
+        assert_eq!(state.length(), None);
+        state.apply("seekable", true.into());
+        assert_eq!(state.length(), Some(6.));
+    }
+
+    #[test]
+    fn chapters() {
+        let list = Node::Array(vec![
+            map(&[("time", 0_i64.into()), ("title", "Intro".into())]),
+            map(&[("time", 30.5.into()), ("title", "".into())]),
+            map(&[("title", "no time".into())]),
+        ]);
+        let state = applied("chapter-list", list);
+        assert_eq!(state.chapters.len(), 2);
+        assert_eq!(state.chapter_at(30.).unwrap().title.as_deref(), Some("Intro"));
+        assert_eq!(state.chapter_at(31.).unwrap().title, None);
+        assert!(State::default().chapter_at(5.).is_none());
+    }
+
+    #[test]
+    fn tracks() {
+        let track = |kind: &str, id: i64, selected: bool| {
+            map(&[("type", kind.into()), ("id", id.into()), ("selected", selected.into()), ("lang", "de".into())])
+        };
+        let list = Node::Array(vec![
+            track("video", 1, true),
+            track("audio", 1, false),
+            track("audio", 2, true),
+            track("sub", 1, false),
+            track("unheard-of", 1, true),
+        ]);
+        let state = applied("track-list", list);
+        assert_eq!(state.tracks.len(), 4);
+        assert_eq!(state.track(TrackKind::Audio).unwrap().id, 2);
+        assert_eq!(state.track(TrackKind::Audio).unwrap().language.as_deref(), Some("de"));
+        assert_eq!(state.track(TrackKind::Subtitles), None);
+        assert!(!state.track(TrackKind::Video).unwrap().still);
+    }
+
+    #[test]
+    fn only_visible_steps_count() {
+        assert!(!time_shows(10.1, 10.9, 6.));
+        assert!(time_shows(10.9, 11.0, 6.));
+        assert!(time_shows(10.1, 10.2, 0.05));
+        assert!(time_shows(12.9, 3.0, 6.));
+        assert!(time_shows(10.1, 10.2, 0.) || !time_shows(10.1, 10.2, 0.), "no pixels yet must not panic");
+    }
+}

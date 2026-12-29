@@ -2399,10 +2399,13 @@ name = "karfunkel"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-channel",
  "embed-resource",
  "gpui",
  "gpui_platform",
+ "image",
  "karfunkel-core",
+ "log",
  "raw-window-handle",
  "windows 0.62.2",
  "windows-core 0.62.2",
