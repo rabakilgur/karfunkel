@@ -1,0 +1,2 @@
+# Third-party shaders and licence texts stay byte-identical to upstream.
+assets/shaders/** -text
