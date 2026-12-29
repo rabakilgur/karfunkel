@@ -10,7 +10,7 @@ use std::{
     io::ErrorKind,
     net::{IpAddr, Ipv4Addr, SocketAddrV4, TcpListener, ToSocketAddrs, UdpSocket},
     os::windows::fs::OpenOptionsExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
     thread::{self, JoinHandle},
     time::{SystemTime, UNIX_EPOCH},
@@ -116,7 +116,7 @@ impl Drop for Share {
             let _ = thread.join();
         }
         self.lock = None;
-        let _ = fs::remove_dir_all(&self.directory);
+        delete(&self.directory);
     }
 }
 
@@ -185,12 +185,20 @@ pub fn local_addresses() -> Vec<Ipv4Addr> {
 /// Deletes what a crash left behind.
 fn delete_leftovers() {
     for entry in fs::read_dir(env::temp_dir()).into_iter().flatten().flatten() {
-        // The lock cannot be deleted while another instance uses the directory, and is missing for a moment when that starts.
+        // The lock cannot be opened while another instance uses the directory, and is missing for a moment when that starts.
         if entry.file_name().to_string_lossy().starts_with(DIRECTORY_PREFIX)
-            && fs::remove_file(entry.path().join("lock")).is_ok()
+            && File::open(entry.path().join("lock")).is_ok()
         {
-            let _ = fs::remove_dir_all(entry.path());
+            delete(&entry.path());
         }
+    }
+}
+
+/// Deletes the directory of a server. The lock stays if something else cannot be deleted yet, because without it the rest would never count as a leftover.
+fn delete(directory: &Path) {
+    let others = fs::read_dir(directory).into_iter().flatten().flatten().filter(|entry| entry.file_name() != "lock");
+    if others.filter(|entry| fs::remove_dir_all(entry.path()).is_err()).count() == 0 {
+        let _ = fs::remove_dir_all(directory);
     }
 }
 
@@ -349,6 +357,12 @@ mod tests {
         let leftover = env::temp_dir().join(format!("{DIRECTORY_PREFIX}0"));
         fs::create_dir_all(leftover.join("1")).unwrap();
         fs::write(leftover.join("lock"), "").unwrap();
+        // A file that cannot be deleted yet, as while a virus scanner reads it, is left for the next start.
+        fs::write(leftover.join("1").join("0.ts"), "").unwrap();
+        let busy = OpenOptions::new().read(true).share_mode(0).open(leftover.join("1").join("0.ts")).unwrap();
+        delete_leftovers();
+        assert!(leftover.join("lock").exists());
+        drop(busy);
         let clip = env::temp_dir().join(format!("karfunkel-test-files-{}.mkv", std::process::id()));
         let mut command = crate::ffmpeg::command();
         command.args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=d=20", "-c:v", "mpeg4"]).arg(&clip);
