@@ -169,7 +169,8 @@ impl Menu {
         match &*event.keystroke.key {
             "escape" => self.close(cx),
             "backspace" | "left" if self.pages.len() > 1 => self.back(cx),
-            "down" => window.focus_next(cx),
+            "tab" if event.keystroke.modifiers.shift => window.focus_prev(cx),
+            "tab" | "down" => window.focus_next(cx),
             "up" => window.focus_prev(cx),
             // The focused row takes these as a click when they are released.
             "enter" | "space" if !self.focus.is_focused(window) => {}

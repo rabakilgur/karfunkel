@@ -1,7 +1,7 @@
 //! The buttons below the seek bar.
 
 use gpui::{
-    AnimationExt as _, AnyElement, Context, IntoElement, Pixels, SharedString, SpringAnimation, Window, div,
+    AnimationExt as _, AnyElement, Context, IntoElement, Pixels, Role, SharedString, SpringAnimation, Window, div,
     prelude::*, px,
 };
 
@@ -15,6 +15,13 @@ use crate::{
 
 const PADDING: f32 = 6.;
 const VOLUME_WIDTH: f32 = 84.;
+/// Counted from the right.
+pub(super) const GEAR: usize = 1;
+
+/// How far a button is from the window's right edge.
+pub(super) fn place(index: usize) -> Pixels {
+    px(PADDING) + theme::BUTTON * index as f32
+}
 
 impl PlayerWindow {
     pub(super) fn controls(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -39,6 +46,9 @@ impl PlayerWindow {
         let volume = if self.volume_open { VOLUME_WIDTH } else { 0. };
         let taken = px(buttons * f32::from(theme::BUTTON) + volume + 2. * PADDING + time.len() as f32 * 6. + 16.);
 
+        // The keyboard stays in what is open above the controls.
+        let free = !self.covered(cx);
+
         div()
             .absolute()
             .bottom_0()
@@ -50,6 +60,11 @@ impl PlayerWindow {
                     .id("controls")
                     // The wheel still changes the volume here.
                     .block_mouse_except_scroll()
+                    // After a click, the keys still belong to mpv.
+                    .capture_any_mouse_down(cx.listener(|this, _, window, cx| {
+                        window.focus(&this.focus, cx);
+                        window.prevent_default();
+                    }))
                     .relative()
                     .child(self.seek_bar.clone())
                     .child(
@@ -58,12 +73,15 @@ impl PlayerWindow {
                             .px(px(PADDING))
                             .flex()
                             .items_start()
-                            .child(icon_button("play", glyph, label, window).on_click(cx.listener(|this, _, _, cx| {
-                                this.player.toggle_pause(cx);
-                            })))
+                            .child(icon_button("play", glyph, label, window).tab_stop(free).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.player.toggle_pause(cx);
+                                },
+                            )))
                             .when(playlist, |row| {
                                 row.child(
                                     icon_button("next", icons::NEXT, "Next", window)
+                                        .tab_stop(free)
                                         .on_click(cx.listener(|this, _, _, _| this.player.command(&["playlist-next"]))),
                                 )
                             })
@@ -72,6 +90,13 @@ impl PlayerWindow {
                                 row.child(
                                     div()
                                         .id("time")
+                                        .role(Role::Button)
+                                        .aria_label("Remaining time")
+                                        .aria_toggled(self.show_remaining.into())
+                                        .focusable()
+                                        .tab_stop(free)
+                                        .rounded(px(6.))
+                                        .focus_visible(|style| style.border_1().border_color(theme::text()))
                                         .h(theme::BUTTON)
                                         .px(px(8.))
                                         .flex()
@@ -89,14 +114,14 @@ impl PlayerWindow {
                             .child(self.menu_button(4, icons::SUBTITLES, "Subtitles", menus::subtitles, window, cx))
                             .child(self.menu_button(3, icons::AUDIO, "Audio", menus::audio, window, cx))
                             .child(self.menu_button(2, icons::PICTURE, "Picture", menus::picture, window, cx))
-                            .child(self.main_menu_button(1, window, cx))
+                            .child(self.main_menu_button(GEAR, window, cx))
                             .child({
                                 let (glyph, label) = if fullscreen {
                                     (icons::LEAVE_FULLSCREEN, "Leave fullscreen")
                                 } else {
                                     (icons::FULLSCREEN, "Fullscreen")
                                 };
-                                icon_button("fullscreen", glyph, label, window).on_click(
+                                icon_button("fullscreen", glyph, label, window).tab_stop(free).on_click(
                                     cx.listener(|this, _, _, _| this.player.command(&["cycle", "fullscreen"])),
                                 )
                             }),
@@ -138,20 +163,21 @@ impl PlayerWindow {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let right = px(PADDING) + theme::BUTTON * index as f32;
+        let right = place(index);
         let open = self.menu.as_ref().is_some_and(|menu| {
             let menu = menu.read(cx);
             menu.button() == Some(right) && !menu.closing()
         });
-        icon_button(label, glyph, label, window).when(open, |button| button.bg(theme::hover())).on_click(cx.listener(
-            move |this, _, window, cx| {
+        icon_button(label, glyph, label, window)
+            .tab_stop(!self.covered(cx))
+            .when(open, |button| button.bg(theme::hover()))
+            .on_click(cx.listener(move |this, _, window, cx| {
                 if open {
                     this.close_menu(cx);
                 } else {
                     this.open_menu(Anchor::Button { right }, page, window, cx);
                 }
-            },
-        ))
+            }))
     }
 
     fn volume(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -180,6 +206,7 @@ impl PlayerWindow {
             }))
             .child(
                 icon_button("mute", glyph, if state.muted { "Unmute" } else { "Mute" }, window)
+                    .tab_stop(!self.covered(cx))
                     .on_click(cx.listener(|this, _, _, _| this.player.command(&["cycle", "mute"]))),
             )
             .child(

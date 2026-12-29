@@ -273,24 +273,24 @@ impl State {
         Some(Path::new(path)).filter(|path| path.is_absolute())
     }
 
-    /// Whether a key, as `input.conf` writes it, closes mpv.
-    pub fn quits(&self, key: &str) -> bool {
-        self.command(key).is_some_and(|command| command.contains("quit"))
-    }
-
-    /// Whether a key would continue playback after the end, which mpv ignores.
-    pub fn replays(&self, key: &str) -> bool {
-        self.ended && self.command(key) == Some("cycle pause")
-    }
-
-    /// The command a key is bound to.
-    fn command(&self, key: &str) -> Option<&str> {
+    /// What a key does in mpv, both as `input.conf` writes them.
+    pub fn binding(&self, key: &str) -> Option<&str> {
         let priority = |binding: &&Node| binding.get("priority").as_i64();
         let bindings =
             self.value("input-bindings").items().iter().filter(|binding| binding.get("key").as_str() == Some(key));
         // The one with the highest priority counts, and none below zero.
         let active = bindings.max_by_key(priority).filter(|binding| priority(binding) >= Some(0));
         active.and_then(|binding| binding.get("cmd").as_str())
+    }
+
+    /// Whether a key closes mpv.
+    pub fn quits(&self, key: &str) -> bool {
+        self.binding(key).is_some_and(|command| command.contains("quit"))
+    }
+
+    /// Whether a key would continue playback after the end, which mpv ignores.
+    pub fn replays(&self, key: &str) -> bool {
+        self.ended && self.binding(key) == Some("cycle pause")
     }
 
     /// The track of a kind that plays, or would play first, out of those in the file itself.
@@ -532,7 +532,7 @@ mod tests {
     }
 
     #[test]
-    fn the_strongest_binding_decides_whether_a_key_quits() {
+    fn the_strongest_binding_decides_what_a_key_does() {
         let binding = |key: &str, command: &str, priority: i64| {
             map(&[("key", key.into()), ("cmd", command.into()), ("priority", priority.into())])
         };
@@ -549,6 +549,8 @@ mod tests {
         assert!(!state.quits("Q"), "the user has changed it");
         assert!(!state.quits("ESC"), "inactive");
         assert!(!state.quits("x"));
+        assert_eq!(state.binding("Q"), Some("show-text no"));
+        assert_eq!(state.binding("ESC"), None);
     }
 
     #[test]

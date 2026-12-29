@@ -7,7 +7,12 @@ use gpui::{
     ScrollDelta, ScrollEvent, Stateful, Window, prelude::*,
 };
 
-use super::{PlayerWindow, keys::mpv_key, native};
+use super::{
+    PlayerWindow,
+    controls::{GEAR, place},
+    keys::mpv_key,
+    native,
+};
 use crate::{
     menus::{self, Anchor},
     theme,
@@ -109,6 +114,24 @@ impl PlayerWindow {
                 _ => sheet::close(cx),
             }
             return;
+        }
+        let binding = self.player.state(cx).binding(&name);
+        let opens_menu = binding.is_some_and(|command| command.contains("context-menu"));
+        match key {
+            _ if opens_menu => return self.open_menu(Anchor::Button { right: place(GEAR) }, menus::main, window, cx),
+            "tab" if binding.is_none() => {
+                if event.keystroke.modifiers.shift {
+                    window.focus_prev(cx)
+                } else {
+                    window.focus_next(cx)
+                }
+                return self.show_controls(theme::HIDE_AFTER, window, cx);
+            }
+            // The focused button takes these as a click when they are released.
+            "enter" | "space" if !self.focus.is_focused(window) => {
+                return self.show_controls(theme::HIDE_AFTER, window, cx);
+            }
+            _ => {}
         }
         // A key held down for too long must not count as the answer to the question it has brought up.
         if self.player.state(cx).quits(&name) && (event.is_held || self.ask_first(window, cx)) {

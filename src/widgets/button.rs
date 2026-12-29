@@ -17,7 +17,7 @@ pub fn icon(glyph: &'static str, size: f32) -> Div {
         .child(glyph)
 }
 
-/// A square button in the control row. `label` is for screen readers.
+/// A square button in the control row. `label` is for screen readers. The keyboard only reaches it as a `tab_stop`.
 pub fn icon_button(
     id: impl Into<ElementId>,
     glyph: &'static str,
@@ -28,6 +28,7 @@ pub fn icon_button(
         .id(id)
         .role(Role::Button)
         .aria_label(label)
+        .focusable()
         .flex_none()
         .size(theme::BUTTON)
         .rounded(px(6.))
@@ -37,6 +38,7 @@ pub fn icon_button(
         // Windows does not report where the pointer went when it leaves, so the last button would stay lit.
         .when(pointer_inside(window), |button| button.hover(|style| style.bg(theme::hover())))
         .active(|style| style.bg(theme::pressed()))
+        .focus_visible(|style| style.border_1().border_color(theme::text()))
         // The glyphs of the caption buttons fill their square, all others leave some space.
         .child(icon(glyph, if glyph == icons::CLOSE { 11. } else { 17. }))
 }

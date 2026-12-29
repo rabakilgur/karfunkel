@@ -56,6 +56,7 @@ fn special_name(key: &str) -> Option<String> {
         "right" => "RIGHT",
         "up" => "UP",
         "down" => "DOWN",
+        "menu" => "MENU",
         "#" => "SHARP",
         _ => {
             let number = key.strip_prefix('f')?.parse::<u8>().ok()?;
@@ -99,6 +100,7 @@ mod tests {
             ("alt", "1", Some("1"), "Alt+1"),
             ("", "f11", None, "F11"),
             ("", "pagedown", None, "PGDWN"),
+            ("", "menu", None, "MENU"),
             // A German keyboard: AltGr+8, AltGr+0 and the key beside Enter.
             ("ctrl alt", "8", Some("["), "["),
             ("ctrl alt", "0", Some("}"), "}"),

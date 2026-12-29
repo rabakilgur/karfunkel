@@ -15,6 +15,7 @@ fn centered() -> gpui::Div {
 impl PlayerWindow {
     /// Nothing is open.
     pub(super) fn idle_screen(&self, cx: &mut Context<Self>) -> AnyElement {
+        let free = !self.covered(cx);
         centered()
             .gap(px(12.))
             .child(icon(icons::VIDEO, 40.).text_color(theme::muted().alpha(0.4)))
@@ -24,6 +25,8 @@ impl PlayerWindow {
                     .id("open-file")
                     .role(gpui::Role::Button)
                     .aria_label("Open file")
+                    .focusable()
+                    .tab_stop(free)
                     .mt(px(4.))
                     .h(px(32.))
                     .px(px(16.))
@@ -35,6 +38,7 @@ impl PlayerWindow {
                     .border_color(theme::border())
                     .hover(|style| style.bg(theme::hover()))
                     .active(|style| style.bg(theme::pressed()).text_color(theme::muted()))
+                    .focus_visible(|style| style.border_color(theme::text()))
                     // A press on the button must not move the window.
                     .occlude()
                     .on_click(cx.listener(|this, _, _, cx| menus::open_dialog(&this.player, cx)))

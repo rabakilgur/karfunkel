@@ -137,7 +137,12 @@ impl Render for Sheet {
                     .text_color(white())
                     .child(title.clone()),
             )
-            .child(icon_button("close-sheet", icons::CLOSE, "Close", window).on_click(|_, _, cx| close(cx)));
+            .child(
+                icon_button("close-sheet", icons::CLOSE, "Close", window)
+                    // Comes after what the sheet is for.
+                    .tab_index(1)
+                    .on_click(|_, _, cx| close(cx)),
+            );
         let body = div()
             .id("sheet-body")
             .flex_1()

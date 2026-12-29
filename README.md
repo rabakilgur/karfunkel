@@ -25,7 +25,7 @@ There is no installer. The program is not code-signed, so Windows may warn you t
 
 ## Keyboard shortcuts
 
-These are mpv's defaults.
+Tab moves between the buttons, and the Menu key or Shift+F10 opens the menu. The other keys are mpv's defaults.
 
 | Key | Action |
 | --- | --- |
