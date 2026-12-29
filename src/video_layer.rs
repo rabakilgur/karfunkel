@@ -45,6 +45,25 @@ pub struct BlurRegion {
     pub opacity: f32,
 }
 
+/// mpv's swap chain, kept alive by a reference of its own.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SwapChain(IDXGISwapChain1);
+
+// SAFETY: DXGI counts references and answers queries on any thread, and nothing else is done with it.
+unsafe impl Send for SwapChain {}
+
+impl SwapChain {
+    /// `None` if `address`, which comes from mpv's `display-swapchain` property, is zero.
+    ///
+    /// # Safety
+    /// Any other `address` has to be a live `IDXGISwapChain`.
+    pub unsafe fn from_address(address: i64) -> Option<Self> {
+        let address = address as *mut core::ffi::c_void;
+        // SAFETY: guaranteed by the caller. The borrow does not touch the reference count, the cast adds to it.
+        unsafe { windows_core::IUnknown::from_raw_borrowed(&address) }?.cast().ok().map(Self)
+    }
+}
+
 struct BlurVisual {
     visual: SpriteVisual,
     clip: RectangleClip,
@@ -91,19 +110,10 @@ impl VideoLayer {
         Ok(Self { compositor, root, video, blur, blurs: Vec::new(), _target: target, _queue: queue })
     }
 
-    /// Shows a swap chain. `address` comes from mpv's `display-swapchain` property.
-    ///
-    /// # Safety
-    /// `address` has to be a live `IDXGISwapChain`. The layer keeps its own reference afterwards.
-    pub unsafe fn set_swap_chain(&self, address: i64) -> Result<()> {
-        let address = address as *mut core::ffi::c_void;
-        // SAFETY: guaranteed by the caller. The borrow does not touch the reference count.
-        let swap_chain: IDXGISwapChain1 = unsafe { windows_core::IUnknown::from_raw_borrowed(&address) }
-            .ok_or_else(|| anyhow::anyhow!("mpv has no swap chain"))?
-            .cast()?;
-        // SAFETY: the swap chain was made for composition.
-        let surface =
-            unsafe { self.compositor.cast::<ICompositorInterop>()?.CreateCompositionSurfaceForSwapChain(&swap_chain)? };
+    pub fn set_swap_chain(&self, swap_chain: &SwapChain) -> Result<()> {
+        let interop = self.compositor.cast::<ICompositorInterop>()?;
+        // SAFETY: the swap chain is alive and was made for composition.
+        let surface = unsafe { interop.CreateCompositionSurfaceForSwapChain(&swap_chain.0)? };
         let brush = self.compositor.CreateSurfaceBrushWithSurface(&surface)?;
         // While mpv catches up with a new window size, the last frame is stretched to fit.
         brush.SetStretch(CompositionStretch::Fill)?;

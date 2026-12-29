@@ -4,6 +4,8 @@ use std::{collections::HashMap, path::Path};
 
 use karfunkel_core::mpv::Node;
 
+use crate::video_layer::SwapChain;
+
 /// The properties mpv reports. Those without a field of their own in `State` end up in `State::value`.
 pub const OBSERVED: &[&str] = &[
     "idle-active",
@@ -116,8 +118,8 @@ pub struct State {
     pub pinned: bool,
     pub maximized: bool,
     pub minimized: bool,
-    /// The address of mpv's `IDXGISwapChain`.
-    pub swap_chain: Option<i64>,
+    /// Where mpv draws.
+    pub swap_chain: Option<SwapChain>,
     values: HashMap<String, Node>,
 }
 
@@ -219,7 +221,6 @@ impl State {
             "ontop" => self.pinned = flag,
             "window-maximized" => self.maximized = flag,
             "window-minimized" => self.minimized = flag,
-            "display-swapchain" => self.swap_chain = value.as_i64().filter(|address| *address != 0),
             _ => {
                 self.values.insert(name.to_owned(), value);
             }
@@ -417,8 +418,6 @@ mod tests {
         assert_eq!(applied("speed", 1.5).speed, 1.5);
         assert_eq!(applied("speed", Node::None).speed, 1.);
         assert_eq!(applied("playlist-count", 3_i64).playlist_count, 3);
-        assert_eq!(applied("display-swapchain", 42_i64).swap_chain, Some(42));
-        assert_eq!(applied("display-swapchain", Node::None).swap_chain, None);
         assert_eq!(applied("sub-delay", 0.5).values["sub-delay"], Node::Double(0.5));
     }
 

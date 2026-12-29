@@ -16,7 +16,7 @@ use crate::{
     menus::{Anchor, Menu, Page, share, transcode},
     player::{Player, PlayerEvent},
     settings, startup, theme,
-    video_layer::VideoLayer,
+    video_layer::{SwapChain, VideoLayer},
     widgets::{Blurs, Fade, pointer_inside, sheet::Sheet},
 };
 
@@ -107,7 +107,7 @@ pub struct PlayerWindow {
 
     /// Made when mpv has a picture for the first time.
     layer: Option<VideoLayer>,
-    swap_chain: Option<i64>,
+    swap_chain: Option<SwapChain>,
     /// The size mpv draws at, in physical pixels, and the scale factor of its text.
     size: (u32, u32),
     scale: f32,

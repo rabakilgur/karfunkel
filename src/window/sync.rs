@@ -8,7 +8,7 @@ use crate::{
     menus::{share, transcode},
     player::state::{State, TrackKind},
     settings, theme,
-    video_layer::VideoLayer,
+    video_layer::{SwapChain, VideoLayer},
 };
 
 /// What mpv's properties want the window to be.
@@ -98,7 +98,7 @@ impl PlayerWindow {
     pub(super) fn player_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let state = self.player.state(cx);
         let (idle, playing, visible) = (state.idle, state.playing(), state.shows_video());
-        let swap_chain = state.swap_chain;
+        let swap_chain = state.swap_chain.clone();
         let title = if idle || state.title.is_empty() { "Karfunkel" } else { &state.title };
         if self.title != title {
             self.title = title.to_owned();
@@ -124,10 +124,10 @@ impl PlayerWindow {
         }
 
         if swap_chain != self.swap_chain {
-            self.swap_chain = swap_chain;
-            if let Some(address) = swap_chain {
-                self.show_swap_chain(address);
+            if let Some(swap_chain) = &swap_chain {
+                self.show_swap_chain(swap_chain);
             }
+            self.swap_chain = swap_chain;
         }
         if visible != self.visible {
             self.visible = visible;
@@ -154,7 +154,7 @@ impl PlayerWindow {
         }
     }
 
-    fn show_swap_chain(&mut self, address: i64) {
+    fn show_swap_chain(&mut self, swap_chain: &SwapChain) {
         if self.layer.is_none() {
             match VideoLayer::new(self.handle) {
                 Ok(layer) => self.layer = Some(layer),
@@ -165,8 +165,7 @@ impl PlayerWindow {
         self.update_layer(|layer| {
             layer.set_visible(visible)?;
             layer.resize(width as f32, height as f32)?;
-            // SAFETY: mpv has just reported it, and keeps it until it reports another one.
-            unsafe { layer.set_swap_chain(address) }
+            layer.set_swap_chain(swap_chain)
         });
     }
 }

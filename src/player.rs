@@ -25,6 +25,7 @@ use windows::Win32::{
 use crate::{
     settings::{self, Defaults, Settings},
     startup,
+    video_layer::SwapChain,
 };
 
 pub mod state;
@@ -219,6 +220,7 @@ enum Request {
 enum Update {
     Defaults(Defaults),
     Property(String, Node),
+    SwapChain(Option<SwapChain>),
     FileStarted,
     PlaybackStarted,
     Event(PlayerEvent),
@@ -232,6 +234,7 @@ impl Update {
                 settings::observe(&name, &value, cx);
                 state.apply(&name, value);
             }
+            Self::SwapChain(swap_chain) => state.swap_chain = swap_chain,
             Self::FileStarted => state.start_file(),
             Self::PlaybackStarted => state.started = true,
             Self::Event(event) => cx.emit(event),
@@ -464,8 +467,17 @@ fn run(link: &Link, settings: &Settings, updates: &Sender<Update>) {
     let mut path = String::new();
     let mut first_error = String::new();
     let (mut sent_time, mut sent_buffered, mut network) = (0., 0., false);
+    // The address is only good until mpv sets up its output again, which may be before the window gets to it. A reference is good for longer.
+    let send_swap_chain = || {
+        let address = mpv.get("display-swapchain").as_i64().unwrap_or(0);
+        // SAFETY: mpv has just named it, and does not replace its output that quickly.
+        send(Update::SwapChain(unsafe { SwapChain::from_address(address) }));
+    };
     loop {
         match mpv.wait_event(-1.) {
+            Event::Property { name, .. } if name == "display-swapchain" => send_swap_chain(),
+            // mpv does not report the property when it only sets up its output again.
+            Event::VideoReconfig => send_swap_chain(),
             Event::Property { name, value } => {
                 // By itself, mpv would end now unless told otherwise. The window does that, as it may have to ask first.
                 if finished && name == "idle-active" && value.as_bool() == Some(true) {
