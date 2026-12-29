@@ -109,6 +109,7 @@ struct Arena {
     // Boxed, so that growing the outer vectors never moves what C points to.
     values: Vec<Box<[RawNode]>>,
     keys: Vec<Box<[*mut c_char]>>,
+    #[expect(clippy::vec_box, reason = "C keeps pointers to the lists")]
     lists: Vec<Box<RawNodeList>>,
 }
 
