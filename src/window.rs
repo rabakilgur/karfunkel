@@ -24,6 +24,7 @@ mod controls;
 mod input;
 mod keys;
 mod native;
+mod pulse;
 mod screens;
 mod seek_bar;
 mod sync;
@@ -31,6 +32,7 @@ mod title_bar;
 pub mod toast;
 
 pub use controls::time_text;
+use pulse::Pulse;
 use seek_bar::SeekBar;
 use sync::Wanted;
 use toast::Toast;
@@ -100,6 +102,7 @@ pub struct PlayerWindow {
     player: Player,
     handle: HWND,
     focus: FocusHandle,
+    pulse: Entity<Pulse>,
     seek_bar: Entity<SeekBar>,
     toast: Entity<Toast>,
     menu: Option<Entity<Menu>>,
@@ -194,6 +197,7 @@ impl PlayerWindow {
         });
 
         let mut this = Self {
+            pulse: Pulse::new(&player, cx),
             seek_bar: cx.new(|cx| SeekBar::new(player.clone(), window, cx)),
             toast: Toast::new(player.clone(), cx),
             player,
@@ -362,6 +366,7 @@ impl Render for PlayerWindow {
             .when(!idle && !video && started, |root| root.child(self.audio_screen(cx)))
             .when(idle, |root| root.child(self.idle_screen(cx)).child(self.idle_controls(window, cx)))
             .when(waiting, |root| root.child(self.buffering(video)))
+            .child(self.pulse.clone())
             .when(shown && !idle && uncovered > 0., |root| {
                 root.child(div().absolute().inset_0().opacity(opacity * uncovered).child(self.controls(window, cx)))
             })
