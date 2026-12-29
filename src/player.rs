@@ -147,7 +147,9 @@ impl Player {
 
     /// Plays files or URLs in place of the current ones.
     pub fn open(&self, files: Vec<String>, cx: &App) {
-        self.link.open(files, settings::get(cx).play_folder);
+        let (link, folder) = (self.link.clone(), settings::get(cx).play_folder);
+        // Looking at the files may take minutes when a network drive is gone.
+        cx.background_executor().spawn(async move { link.open(files, folder) }).detach();
     }
 
     /// Starts, pauses, or plays again from the beginning after the end.
@@ -198,6 +200,8 @@ pub struct Link {
     time: AtomicU64,
     buffered: AtomicU64,
     seconds_per_pixel: AtomicU64,
+    /// Held while files are opened, so that the last ones opened win.
+    opening: Mutex<()>,
     /// The one local file the user opened, until it plays or fails.
     opened: Mutex<Option<String>>,
     opens_files: bool,
@@ -251,6 +255,7 @@ pub fn start(files: Vec<String>, settings: Settings) -> Arc<Link> {
         time: AtomicU64::new(0),
         buffered: AtomicU64::new(0),
         seconds_per_pixel: AtomicU64::new(HIDDEN.to_bits()),
+        opening: Mutex::new(()),
         opened: Mutex::new(None),
         opens_files: !files.is_empty(),
         watches_devices: Once::new(),
@@ -285,6 +290,7 @@ impl Link {
     }
 
     fn open(&self, files: Vec<String>, folder: bool) {
+        let _guard = self.opening.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let files: Vec<_> = files.into_iter().map(absolute).collect();
         let single = match &files[..] {
             [file] if !is_url(file) => Some(file.clone()),
