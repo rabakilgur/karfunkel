@@ -13,29 +13,45 @@ index 6b61ce7..eec9300 100644
          {
              p->before_start = *frame;
 diff --git a/video/filter/vf_rife.c b/video/filter/vf_rife.c
-index 051b659..eb862f1 100644
+index 051b659..9a8f1f7 100644
 --- a/video/filter/vf_rife.c
 +++ b/video/filter/vf_rife.c
-@@ -282,13 +282,16 @@ static rife_output output_of(struct priv *p, struct mp_image *img)
+@@ -282,13 +282,30 @@ static rife_output output_of(struct priv *p, struct mp_image *img)
      return out;
  }
  
 -// Where nobody has chosen a GPU and none runs the engine, or it computes wrong
 -// pictures, the processor takes its place
-+// The processor never takes the place of a GPU, as it is far too slow
++// Whether to take the GPU if nobody has chosen one. Not Dozen, which puts Vulkan
++// on top of Direct3D 12 and crashes in the engine, nor the processor, which is
++// far too slow
++static bool suits(const rife_gpu *gpu)
++{
++    return !gpu->missing && strcmp(gpu->kind, "cpu") != 0 &&
++           !strstr(gpu->driver, "Dozen");
++}
++
  static void open_network(struct opening *o)
  {
      struct priv *p = o->p;
-     bool any = p->opts->gpu == ANY_GPU;
-     o->gpu = any ? p->lib.best_gpu() : p->opts->gpu;
-+    if (any && o->gpu == RIFE_PROCESSOR) {
-+        o->error = talloc_strdup(o, "no GPU here runs the engine");
-+        return;
+-    bool any = p->opts->gpu == ANY_GPU;
+-    o->gpu = any ? p->lib.best_gpu() : p->opts->gpu;
++    o->gpu = p->opts->gpu;
++    if (o->gpu == ANY_GPU) {
++        const rife_gpu *gpu;
++        for (o->gpu = 0; (gpu = p->lib.describe_gpu(o->gpu)); o->gpu++) {
++            if (suits(gpu))
++                break;
++        }
++        if (!gpu) {
++            o->error = talloc_strdup(o, "no GPU here runs the engine");
++            return;
++        }
 +    }
      rife_options options = {
          .model = p->model,
          .gpu = o->gpu,
-@@ -297,20 +300,9 @@ static void open_network(struct opening *o)
+@@ -297,20 +314,9 @@ static void open_network(struct opening *o)
          .gpu_megahertz = p->opts->gpu_mhz,
          .cache = p->cache,
      };
@@ -57,7 +73,7 @@ index 051b659..eb862f1 100644
  }
  
  static MP_THREAD_VOID opener(void *arg)
-@@ -456,7 +448,9 @@ static void close_network(struct priv *p)
+@@ -456,7 +462,9 @@ static void close_network(struct priv *p)
      while (unfinished(p) || p->running)
          mp_cond_wait(&p->wakeup, &p->lock);
      mp_mutex_unlock(&p->lock);
