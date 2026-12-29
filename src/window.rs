@@ -155,7 +155,7 @@ impl PlayerWindow {
         cx.subscribe_in(player.entity(), window, |this, _, event, window, cx| match event {
             PlayerEvent::Failed(message) => toast::show(message.clone(), cx),
             PlayerEvent::Finished => this.close(window, cx),
-            PlayerEvent::Closing => native::show(this.handle, SW_HIDE),
+            PlayerEvent::Closing => this.leave(cx),
         })
         .detach();
         let convert = transcode::Convert::init(cx);
@@ -231,8 +231,13 @@ impl PlayerWindow {
         if self.ask_first(window, cx) {
             return;
         }
-        native::show(self.handle, SW_HIDE);
+        self.leave(cx);
         self.player.quit(cx);
+    }
+
+    /// Hides the window. The app ends once mpv has shut down, or when that takes too long, for example because of a script.
+    fn leave(&self, cx: &mut Context<Self>) {
+        native::show(self.handle, SW_HIDE);
         cx.spawn(async |_, cx| {
             cx.background_executor().timer(PATIENCE).await;
             log::warn!("mpv does not shut down");
