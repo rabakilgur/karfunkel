@@ -8,6 +8,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, bail};
+use windows::{Win32::System::LibraryLoader::SetDllDirectoryW, core::w};
 
 mod ffi;
 mod node;
@@ -24,6 +25,9 @@ static API: OnceLock<Api> = OnceLock::new();
 /// The DLL is large, so call this early on a background thread.
 pub fn load(directory: &Path) -> Result<()> {
     if API.get().is_none() {
+        // Libraries inside libmpv look for optional DLLs by name. This keeps them from taking one out of the current directory, which can be the folder of the video.
+        // SAFETY: the argument is a static string.
+        unsafe { SetDllDirectoryW(w!("")) }?;
         let path = directory.join("libmpv-2.dll");
         let api = Api::load(&path).with_context(|| format!("could not load {}", path.display()))?;
         // Another thread may have been faster; its copy is just as good.
