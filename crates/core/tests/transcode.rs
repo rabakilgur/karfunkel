@@ -396,6 +396,10 @@ fn refuses_without_touching_anything() {
     assert!(message(to(directory.path("CLIP.MKV"))).contains("overwrite the input"));
     assert!(message(to(directory.path("missing").join("out.mp4"))).contains("folder does not exist"));
     assert!(message(to(directory.path("what?.mp4"))).contains("Could not write"));
+    // Windows takes these for a stream inside the files "clip.mkv" and "Film".
+    for name in ["clip.mkv:out.mp4", "Film: the return.mp4"] {
+        assert!(message(to(directory.path(name))).contains("does not allow that name"), "{name}");
+    }
     let wrong = Options { video: VideoCodec::H264, ..options(&clip, directory.path("a.webm"), Container::WebM) };
     assert_eq!(message(wrong), "WebM cannot hold H.264 video.");
 

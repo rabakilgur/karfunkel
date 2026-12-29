@@ -312,6 +312,10 @@ fn check(options: &Options) -> Result<()> {
     ensure!(container.audio_codecs().contains(audio), "{} cannot hold {} audio.", container.label(), audio.label());
     let same = input == output || matches!((input.canonicalize(), output.canonicalize()), (Ok(a), Ok(b)) if a == b);
     ensure!(!same, "The output would overwrite the input. Choose another name.");
+    // Windows creates "Film: 2" as a stream inside a file "Film", which stays behind and cannot be renamed to.
+    if output.file_name().is_some_and(|name| name.as_encoded_bytes().contains(&b':')) {
+        bail!(write_error(output, &io::ErrorKind::InvalidFilename.into()));
+    }
     // Creating the file and removing it again shows at once whether it exists, the name is valid and the folder takes it.
     match fs::File::create_new(output) {
         Ok(file) => {
