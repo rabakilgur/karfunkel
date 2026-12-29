@@ -298,6 +298,12 @@ impl State {
         !self.idle && !self.paused && !self.ended
     }
 
+    /// Whether the user waits for the network. mpv may need minutes to give up on an address that does not answer.
+    pub fn waiting(&self) -> bool {
+        let opens_url = !self.idle && !self.started && self.path.as_deref().is_some_and(|path| path.contains("://"));
+        self.buffering || opens_url
+    }
+
     /// Whether mpv has a picture to show: a video or a cover.
     pub fn shows_video(&self) -> bool {
         !self.idle && self.started && self.swap_chain.is_some() && self.track(TrackKind::Video).is_some()
@@ -446,6 +452,21 @@ mod tests {
         assert_eq!(state.length(), None);
         state.apply("seekable", true.into());
         assert_eq!(state.length(), Some(6.));
+    }
+
+    #[test]
+    fn opening_an_address_is_waiting() {
+        let mut state = applied("path", "https://example.org/a.mp4");
+        assert!(!state.waiting(), "idle");
+        state.idle = false;
+        assert!(state.waiting());
+        state.started = true;
+        assert!(!state.waiting());
+        state.apply("paused-for-cache", true.into());
+        assert!(state.waiting());
+        let mut state = applied("path", r"C:\a.mp4");
+        state.idle = false;
+        assert!(!state.waiting(), "a file");
     }
 
     #[test]

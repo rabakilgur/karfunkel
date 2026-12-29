@@ -323,7 +323,7 @@ impl Render for PlayerWindow {
         self.lift_subtitles(window, cx);
 
         let state = self.player.state(cx);
-        let (idle, video, started, buffering) = (state.idle, state.shows_video(), state.started, state.buffering);
+        let (idle, video, started, waiting) = (state.idle, state.shows_video(), state.started, state.waiting());
         let this = cx.entity().downgrade();
         div()
             .id("player")
@@ -345,7 +345,7 @@ impl Render for PlayerWindow {
             .when(!idle && !video && !started, |root| root.bg(black()))
             .when(!idle && !video && started, |root| root.child(self.audio_screen(cx)))
             .when(idle, |root| root.child(self.idle_screen(cx)).child(self.idle_controls(window, cx)))
-            .when(buffering, |root| root.child(self.buffering(video)))
+            .when(waiting, |root| root.child(self.buffering(video)))
             .when(shown && !idle && uncovered > 0., |root| {
                 root.child(div().absolute().inset_0().opacity(opacity * uncovered).child(self.controls(window, cx)))
             })
