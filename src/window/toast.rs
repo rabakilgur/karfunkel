@@ -13,11 +13,20 @@ use crate::{
 
 const SHOWN_FOR: Duration = Duration::from_secs(6);
 
-/// Shows a short message for a few seconds. A newer one replaces it.
+/// Shows what went wrong for a few seconds. A newer message replaces it.
 pub fn show(message: impl Into<SharedString>, cx: &mut App) {
+    show_with(icons::WARNING, message.into(), cx);
+}
+
+/// Like `show`, for good news.
+pub fn info(message: impl Into<SharedString>, cx: &mut App) {
+    show_with(icons::INFO, message.into(), cx);
+}
+
+fn show_with(glyph: &'static str, message: SharedString, cx: &mut App) {
     let toast = cx.global::<Current>().0.clone();
     toast.update(cx, |toast, cx| {
-        toast.message = message.into();
+        (toast.glyph, toast.message) = (glyph, message);
         toast.fade.animate_to(1., theme::FADE_IN);
         toast.hide = Some(cx.spawn(async move |toast, cx| {
             cx.background_executor().timer(SHOWN_FOR).await;
@@ -36,6 +45,7 @@ impl Global for Current {}
 
 pub struct Toast {
     player: Player,
+    glyph: &'static str,
     message: SharedString,
     fade: Fade,
     hide: Option<Task<()>>,
@@ -43,7 +53,13 @@ pub struct Toast {
 
 impl Toast {
     pub fn new(player: Player, cx: &mut App) -> Entity<Self> {
-        let toast = cx.new(|_| Self { player, message: SharedString::default(), fade: Fade::new(0.), hide: None });
+        let toast = cx.new(|_| Self {
+            player,
+            glyph: icons::INFO,
+            message: SharedString::default(),
+            fade: Fade::new(0.),
+            hide: None,
+        });
         cx.set_global(Current(toast.clone()));
         toast
     }
@@ -70,7 +86,7 @@ impl Render for Toast {
                         .flex()
                         .items_center()
                         .gap(px(10.))
-                        .child(icon(icons::WARNING, 16.))
+                        .child(icon(self.glyph, 16.))
                         .child(div().min_w_0().line_clamp(3).child(self.message.clone())),
                 )
             })

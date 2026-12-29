@@ -1,0 +1,505 @@
+//! Shares the current file on the network, and the page that switches it on.
+
+use std::{
+    net::{Ipv4Addr, SocketAddrV4},
+    sync::Arc,
+    time::Duration,
+};
+
+use gpui::{
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FontWeight, Global, SharedString, Task, Window,
+    div, prelude::*, px,
+};
+use karfunkel_core::share::{Media, Share};
+
+use super::{Menu, Page};
+use crate::{
+    icons,
+    player::{
+        Player,
+        state::{State, TrackKind},
+    },
+    theme,
+    widgets::{action_row, icon, link_row, note_row, toggle_row},
+    window::toast,
+};
+
+/// mpv describes a new file bit by bit. Each version shared would interrupt whoever is watching.
+const SETTLE: Duration = Duration::from_millis(300);
+const COPIED_FOR: Duration = Duration::from_secs(2);
+
+struct Current(Entity<Sharing>);
+
+impl Global for Current {}
+
+/// The app's only server, running or not.
+pub fn sharing(cx: &App) -> &Entity<Sharing> {
+    &cx.global::<Current>().0
+}
+
+pub struct Sharing {
+    player: Player,
+    /// The one tried last.
+    port: u16,
+    status: Status,
+    /// What is shared or about to be.
+    media: Option<Media>,
+    settling: Option<Task<()>>,
+    starting: Option<Task<()>>,
+    /// The port is free again when this is done.
+    stopping: Option<Task<()>>,
+    copied: Option<Task<()>>,
+}
+
+enum Status {
+    Off,
+    Starting,
+    On { share: Arc<Share>, urls: Vec<String> },
+    Failed(SharedString),
+}
+
+/// What the server needs to know about the current file, or `None` if it isn't one.
+fn media(state: &State) -> Option<Media> {
+    let text = |name| state.value(name).as_str().map(str::to_owned);
+    let codec = |kind| state.own_track(kind).and_then(|track| track.codec.clone());
+    Some(Media {
+        path: state.file()?.to_owned(),
+        duration: state.length().unwrap_or(0.),
+        container: text("file-format").unwrap_or_default(),
+        video_codec: codec(TrackKind::Video),
+        audio_codec: codec(TrackKind::Audio),
+        // With hardware decoding, the first one only says on which kind of surface the picture is.
+        pixel_format: text("video-params/hw-pixelformat")
+            .or_else(|| text("video-params/pixelformat"))
+            .unwrap_or_default(),
+        transfer: text("video-params/gamma").unwrap_or_default(),
+        audio_stream: state.track(TrackKind::Audio).filter(|track| !track.external).and_then(|track| track.stream),
+    })
+}
+
+/// Whether everybody can go on watching. A more exact duration, another decoder or a video that is switched off here are no reason to interrupt them.
+fn same(before: &Media, now: &Media) -> bool {
+    let picture = now.pixel_format.is_empty()
+        || (before.transfer == now.transfer && before.plays_in_browsers() == now.plays_in_browsers());
+    let rest =
+        |media: &Media| Media { duration: 0., pixel_format: String::new(), transfer: String::new(), ..media.clone() };
+    picture && (before.duration > 0.) == (now.duration > 0.) && rest(before) == rest(now)
+}
+
+/// Debug builds started with `KARFUNKEL_SHARE_LOCAL` only listen on this computer, which never makes the Windows firewall ask.
+fn listen(media: Media, port: u16) -> anyhow::Result<Share> {
+    if cfg!(debug_assertions) && std::env::var_os("KARFUNKEL_SHARE_LOCAL").is_some() {
+        return Share::start_at(media, SocketAddrV4::new(Ipv4Addr::LOCALHOST, port));
+    }
+    Share::start(media, port)
+}
+
+/// The port to share on.
+fn wanted_port(_: &App) -> u16 {
+    80
+}
+
+fn other_port(port: u16) -> u16 {
+    if port == 8080 { 8000 } else { 8080 }
+}
+
+impl Sharing {
+    /// Makes the server that `sharing` returns.
+    pub fn init(player: Player, cx: &mut App) -> Entity<Self> {
+        let sharing = cx.new(|cx| {
+            cx.observe(player.entity(), |this: &mut Self, _, cx| this.player_changed(cx)).detach();
+            // Waits until ffmpeg has ended and the temporary files are gone.
+            cx.on_app_quit(|this: &mut Self, _| {
+                this.status = Status::Off;
+                let stopping = this.stopping.take();
+                async move {
+                    if let Some(stopping) = stopping {
+                        stopping.await;
+                    }
+                }
+            })
+            .detach();
+            Self {
+                player,
+                port: 0,
+                status: Status::Off,
+                media: None,
+                settling: None,
+                starting: None,
+                stopping: None,
+                copied: None,
+            }
+        });
+        cx.set_global(Current(sharing.clone()));
+        sharing
+    }
+
+    pub fn on(&self) -> bool {
+        matches!(self.status, Status::Starting | Status::On { .. })
+    }
+
+    fn start(&mut self, port: u16, cx: &mut Context<Self>) {
+        let Some(media) = media(self.player.state(cx)) else { return };
+        self.port = port;
+        self.media = Some(media.clone());
+        self.status = Status::Starting;
+        let stopping = self.stopping.take();
+        self.starting = Some(cx.spawn(async move |this, cx| {
+            if let Some(stopping) = stopping {
+                stopping.await;
+            }
+            let started = cx
+                .background_spawn(async move {
+                    let share = listen(media, port)?;
+                    let urls = share.urls();
+                    anyhow::Ok((Arc::new(share), urls))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.status = match started {
+                    Ok((share, urls)) => Status::On { share, urls },
+                    Err(error) => {
+                        log::warn!("sharing: {error:#}");
+                        Status::Failed(format!("{error:#}").into())
+                    }
+                };
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn stop(&mut self, cx: &mut Context<Self>) {
+        // Starting takes a moment at most, and there is nothing to stop before.
+        if matches!(self.status, Status::Starting) {
+            return;
+        }
+        (self.settling, self.media) = (None, None);
+        if let Status::On { share, .. } = std::mem::replace(&mut self.status, Status::Off) {
+            self.stopping = Some(cx.background_spawn(async move { drop(share) }));
+        }
+        cx.notify();
+    }
+
+    /// Before the page opens. The computer may be on another network by now, and an old failure means nothing any more.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.status, Status::Failed(_)) {
+            self.status = Status::Off;
+        }
+        let Status::On { share, .. } = &self.status else { return };
+        let share = share.clone();
+        let found = cx.background_spawn(async move { share.urls() });
+        cx.spawn(async move |this, cx| {
+            let found = found.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Status::On { urls, .. } = &mut this.status
+                    && *urls != found
+                {
+                    *urls = found;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Shares what plays now instead of the last file.
+    fn player_changed(&mut self, cx: &mut Context<Self>) {
+        if !self.on() {
+            return;
+        }
+        let state = self.player.state(cx);
+        // The next file is still being opened.
+        if !state.idle && (state.path.is_none() || !state.started) {
+            return;
+        }
+        let media = media(state);
+        let unchanged = match (&self.media, &media) {
+            (Some(before), Some(now)) => same(before, now),
+            (before, now) => before.is_none() && now.is_none(),
+        };
+        if unchanged {
+            return;
+        }
+        self.media = media;
+        self.settle(cx);
+    }
+
+    fn settle(&mut self, cx: &mut Context<Self>) {
+        self.settling = Some(cx.spawn(async |this, cx| {
+            cx.background_executor().timer(SETTLE).await;
+            let _ = this.update(cx, |this, cx| this.settled(cx));
+        }));
+    }
+
+    fn settled(&mut self, cx: &mut Context<Self>) {
+        let share = match &self.status {
+            Status::On { share, .. } => share.clone(),
+            // It has started with an older description.
+            Status::Starting => return self.settle(cx),
+            Status::Off | Status::Failed(_) => return,
+        };
+        if let Some(media) = self.media.clone() {
+            // Ends the live conversion of the last file, which takes a moment.
+            self.settling = Some(cx.background_spawn(async move { share.set_media(media) }));
+            return;
+        }
+        if !self.player.state(cx).idle {
+            toast::show("Sharing has stopped. Only files on this computer can be shared.", cx);
+        }
+        drop(share);
+        self.stop(cx);
+    }
+
+    fn copy(&mut self, url: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(url));
+        self.copied = Some(cx.spawn(async |this, cx| {
+            cx.background_executor().timer(COPIED_FOR).await;
+            let _ = this.update(cx, |this, cx| {
+                this.copied = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+}
+
+/// The row in the gear menu.
+pub fn menu_row(cx: &mut Context<Menu>) -> AnyElement {
+    let value = if sharing(cx).read(cx).on() { "On" } else { "Off" };
+    link_row(
+        icons::SHARE,
+        "Share on the network",
+        value,
+        cx.listener(|menu, _, _, cx| {
+            sharing(cx).clone().update(cx, Sharing::refresh);
+            menu.push(page, cx);
+        }),
+    )
+    .into_any_element()
+}
+
+fn page(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {
+    let page = Page::new("Share on the network");
+    let sharing = sharing(cx).clone();
+    let Some(media) = media(menu.player.state(cx)) else {
+        return page.row(note_row("Only files on this computer can be shared."));
+    };
+    let this = sharing.read(cx);
+    let on = this.on();
+    let toggle = {
+        let sharing = sharing.clone();
+        move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+            let port = wanted_port(cx);
+            sharing.update(cx, |this, cx| if on { this.stop(cx) } else { this.start(port, cx) });
+        }
+    };
+    let page = page
+        .row(toggle_row(icons::SHARE, "Share this file", on, toggle, cx))
+        .row(note_row("Anyone on your network can watch this file while sharing is on."));
+    match &this.status {
+        Status::Off | Status::Starting => page,
+        Status::Failed(message) => {
+            let other = other_port(this.port);
+            page.row(problem(message.clone())).row(action_row(
+                icons::REPLAY,
+                format!("Use port {other} instead"),
+                move |_, _, cx| sharing.update(cx, |this, cx| this.start(other, cx)),
+            ))
+        }
+        Status::On { urls, .. } => {
+            let Some((first, others)) = urls.split_first() else {
+                return page.row(problem("This computer is not connected to a network."));
+            };
+            let url = first.clone();
+            let (glyph, label) =
+                if this.copied.is_some() { (icons::CHECK, "Copied") } else { (icons::COPY, "Copy address") };
+            page.row(
+                div()
+                    .flex_none()
+                    .px(px(14.))
+                    .py(px(6.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_size(px(17.))
+                            .line_height(px(24.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .whitespace_nowrap()
+                            .child(shown(first)),
+                    )
+                    .children(others.iter().map(|url| small(format!("or {}", shown(url)))))
+                    .children(hint(&media).map(small)),
+            )
+            .row(action_row(glyph, label, move |_, _, cx| {
+                sharing.update(cx, |this, cx| this.copy(url.clone(), cx));
+            }))
+        }
+    }
+}
+
+/// Browsers add the slash at the end themselves.
+fn shown(url: &str) -> SharedString {
+    url.trim_end_matches('/').to_owned().into()
+}
+
+fn small(text: impl Into<SharedString>) -> impl IntoElement {
+    div().text_size(px(12.)).line_height(px(18.)).text_color(theme::muted()).child(text.into())
+}
+
+/// What to know about how browsers play it.
+fn hint(media: &Media) -> Option<&'static str> {
+    match (media.plays_in_browsers(), media.duration > 0.) {
+        (true, _) => None,
+        (false, true) => Some("Converted live for browsers"),
+        // The live version needs to know where it ends.
+        (false, false) => Some("Browsers can't play this file, but players such as VLC can"),
+    }
+}
+
+fn problem(text: impl Into<SharedString>) -> impl IntoElement {
+    div()
+        .flex_none()
+        .px(px(14.))
+        .py(px(8.))
+        .flex()
+        .gap(px(10.))
+        .child(icon(icons::WARNING, 16.).mt(px(2.)))
+        .child(div().flex_1().min_w_0().child(text.into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use karfunkel_core::mpv::Node;
+
+    use super::*;
+
+    fn map(entries: &[(&str, Node)]) -> Node {
+        Node::Map(entries.iter().map(|(key, value)| ((*key).to_owned(), value.clone())).collect())
+    }
+
+    fn playing(path: &str) -> State {
+        let track = |kind: &str, codec: &str, stream: i64| {
+            map(&[
+                ("type", kind.into()),
+                ("id", 1_i64.into()),
+                ("selected", true.into()),
+                ("codec", codec.into()),
+                ("ff-index", stream.into()),
+            ])
+        };
+        let mut state = State::default();
+        for (name, value) in [
+            ("idle-active", Node::Flag(false)),
+            ("path", path.into()),
+            ("duration", 12.5.into()),
+            ("file-format", "mkv".into()),
+            ("track-list", Node::Array(vec![track("video", "hevc", 0), track("audio", "ac3", 2)])),
+            ("video-params/pixelformat", "d3d11".into()),
+            ("video-params/hw-pixelformat", "p010".into()),
+            ("video-params/gamma", "pq".into()),
+        ] {
+            state.apply(name, value);
+        }
+        state
+    }
+
+    #[test]
+    fn media_is_what_mpv_says() {
+        let mut state = playing(r"C:\Größe [1] #%20.mkv");
+        let expected = Media {
+            path: r"C:\Größe [1] #%20.mkv".into(),
+            duration: 12.5,
+            container: "mkv".into(),
+            video_codec: Some("hevc".into()),
+            audio_codec: Some("ac3".into()),
+            pixel_format: "p010".into(),
+            transfer: "pq".into(),
+            audio_stream: Some(2),
+        };
+        assert_eq!(media(&state), Some(expected));
+        // Without hardware decoding.
+        state.apply("video-params/hw-pixelformat", Node::None);
+        state.apply("video-params/pixelformat", "yuv420p10".into());
+        assert_eq!(media(&state).unwrap().pixel_format, "yuv420p10");
+        assert_eq!(media(&playing("https://example.org/a.mkv")), None);
+    }
+
+    #[test]
+    fn silent_and_added_sound() {
+        let audio = |codec: &str, stream: i64, selected: bool, external: bool| {
+            map(&[
+                ("type", "audio".into()),
+                ("id", stream.into()),
+                ("selected", selected.into()),
+                ("external", external.into()),
+                ("codec", codec.into()),
+                ("ff-index", stream.into()),
+            ])
+        };
+        let mut state = playing(r"C:\a.mp4");
+        // Switched off, it still is in the file.
+        state.apply("track-list", Node::Array(vec![audio("ac3", 1, false, false)]));
+        let silent = media(&state).unwrap();
+        assert_eq!((silent.audio_codec.as_deref(), silent.audio_stream), (Some("ac3"), None));
+        // The number counts within another file.
+        state.apply("track-list", Node::Array(vec![audio("ac3", 1, false, false), audio("aac", 0, true, true)]));
+        let added = media(&state).unwrap();
+        assert_eq!((added.audio_codec.as_deref(), added.audio_stream), (Some("ac3"), None));
+    }
+
+    #[test]
+    fn only_real_changes_interrupt_viewers() {
+        let before = Media {
+            path: "a.mp4".into(),
+            duration: 12.5,
+            container: "mov,mp4".into(),
+            video_codec: Some("h264".into()),
+            pixel_format: "nv12".into(),
+            transfer: "bt.1886".into(),
+            ..Media::default()
+        };
+        let unchanged = [
+            Media { duration: 12.8, ..before.clone() },
+            Media { pixel_format: "yuv420p".into(), ..before.clone() },
+            Media { pixel_format: String::new(), transfer: String::new(), ..before.clone() },
+        ];
+        for now in unchanged {
+            assert!(same(&before, &now), "{now:?}");
+        }
+        let changed = [
+            Media { path: "b.mp4".into(), ..before.clone() },
+            Media { duration: 0., ..before.clone() },
+            Media { audio_stream: Some(2), ..before.clone() },
+            Media { pixel_format: "yuv420p10".into(), ..before.clone() },
+            Media { transfer: "pq".into(), ..before.clone() },
+        ];
+        for now in changed {
+            assert!(!same(&before, &now), "{now:?}");
+        }
+    }
+
+    #[test]
+    fn says_what_browsers_do_with_the_file() {
+        let media = |container: &str, duration| Media {
+            path: "a.mp4".into(),
+            container: container.into(),
+            video_codec: Some("h264".into()),
+            pixel_format: "nv12".into(),
+            duration,
+            ..Media::default()
+        };
+        assert_eq!(hint(&media("mov,mp4", 0.)), None);
+        assert_eq!(hint(&media("mpegts", 5.)), Some("Converted live for browsers"));
+        assert!(hint(&media("mpegts", 0.)).unwrap().contains("VLC"));
+    }
+
+    #[test]
+    fn there_is_always_another_port() {
+        assert_eq!(other_port(80), 8080);
+        assert_eq!(other_port(8080), 8000);
+        assert_eq!(other_port(8000), 8080);
+    }
+}

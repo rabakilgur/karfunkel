@@ -1,11 +1,10 @@
 //! The rows a popover page is made of. The label doubles as the element's id, so it has to be unique on its page.
 
 use gpui::{
-    AnimationExt as _, App, ClickEvent, Div, FontWeight, Role, SharedString, SpringAnimation, Stateful, Toggled,
-    Window, div, prelude::*, px, white,
+    App, ClickEvent, Div, FontWeight, Role, SharedString, Stateful, Toggled, Window, div, prelude::*, px, white,
 };
 
-use super::{Slider, icon};
+use super::{Slider, icon, switch};
 use crate::{icons, theme};
 
 fn row(label: SharedString, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Stateful<Div> {
@@ -68,40 +67,12 @@ pub fn toggle_row(
     cx: &App,
 ) -> impl IntoElement {
     let label = label.into();
-    let accent = theme::accent(cx);
     row(label.clone(), on_click)
         .role(Role::MenuItemCheckBox)
         .aria_toggled(Toggled::from(on))
         .child(icon(glyph, 16.))
         .child(div().flex_1().min_w_0().truncate().child(label.clone()))
-        .child(
-            div()
-                .flex_none()
-                .relative()
-                .w(px(34.))
-                .h(px(18.))
-                .rounded_full()
-                .border_1()
-                .map(
-                    |track| if on { track.bg(accent).border_color(accent) } else { track.border_color(theme::muted()) },
-                )
-                .with_spring(
-                    SharedString::from(format!("{label}-knob")),
-                    SpringAnimation::new(theme::SPRING).to(on),
-                    move |track, on| {
-                        let size = on.interpolate_clamped(px(10.), px(12.));
-                        track.child(
-                            div()
-                                .absolute()
-                                .top(px(8.) - size / 2.)
-                                .left(on.interpolate_clamped(px(3.), px(17.)))
-                                .size(size)
-                                .rounded_full()
-                                .bg(on.interpolate_clamped(theme::muted(), theme::ground())),
-                        )
-                    },
-                ),
-        )
+        .child(switch(SharedString::from(format!("{label}-knob")), on, cx))
 }
 
 /// A slider below its label and current value.

@@ -1,6 +1,6 @@
 //! What is known about the player, folded from mpv's properties.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, path::Path};
 
 use karfunkel_core::mpv::Node;
 
@@ -24,6 +24,12 @@ pub const OBSERVED: &[&str] = &[
     "loop-file",
     "chapter-list",
     "track-list",
+    "file-format",
+    // The parts of `video-params` that stay the same during a file. The whole map would report every HDR frame.
+    "video-params/pixelformat",
+    "video-params/hw-pixelformat",
+    "video-params/gamma",
+    "input-bindings",
     "playlist-count",
     "fullscreen",
     "ontop",
@@ -94,6 +100,14 @@ pub struct Track {
     pub selected: bool,
     /// A cover rather than a video.
     pub still: bool,
+    /// From another file than the one that plays.
+    pub external: bool,
+    /// As ffmpeg names it.
+    pub codec: Option<String>,
+    /// The number of the stream within its file.
+    pub stream: Option<i64>,
+    /// In pixels, for videos.
+    pub height: Option<i64>,
 }
 
 impl Default for State {
@@ -175,7 +189,6 @@ impl State {
     }
 
     /// The last value of an observed property that has no field of its own.
-    #[expect(dead_code, reason = "for the menus")]
     pub fn value(&self, name: &str) -> &Node {
         self.values.get(name).unwrap_or(&Node::None)
     }
@@ -183,6 +196,28 @@ impl State {
     /// The selected track of a kind.
     pub fn track(&self, kind: TrackKind) -> Option<&Track> {
         self.tracks.iter().find(|track| track.kind == kind && track.selected)
+    }
+
+    /// The current file, if it is one on this computer or a network drive rather than a stream.
+    pub fn file(&self) -> Option<&Path> {
+        let path = self.path.as_deref().filter(|path| !self.idle && !self.network && !path.contains("://"))?;
+        Some(Path::new(path)).filter(|path| path.is_absolute())
+    }
+
+    /// Whether a key, as `input.conf` writes it, closes mpv.
+    pub fn quits(&self, key: &str) -> bool {
+        let priority = |binding: &&Node| binding.get("priority").as_i64();
+        let bindings =
+            self.value("input-bindings").items().iter().filter(|binding| binding.get("key").as_str() == Some(key));
+        // The one with the highest priority counts, and none below zero.
+        let active = bindings.max_by_key(priority).filter(|binding| priority(binding) >= Some(0));
+        active.and_then(|binding| binding.get("cmd").as_str()).is_some_and(|command| command.contains("quit"))
+    }
+
+    /// The track of a kind that plays, or would play first, out of those in the file itself.
+    pub fn own_track(&self, kind: TrackKind) -> Option<&Track> {
+        let own = || self.tracks.iter().filter(move |track| track.kind == kind && !track.external);
+        own().find(|track| track.selected).or_else(|| own().next())
     }
 
     /// How long the file is. Live streams have no length; mpv only says how much of them has arrived.
@@ -229,6 +264,10 @@ impl Track {
             language: text("lang"),
             selected: flag("selected"),
             still: flag("image") || flag("albumart"),
+            external: flag("external"),
+            codec: text("codec"),
+            stream: node.get("ff-index").as_i64(),
+            height: node.get("demux-h").as_i64(),
         })
     }
 }
@@ -353,6 +392,63 @@ mod tests {
         assert_eq!(state.track(TrackKind::Audio).unwrap().language.as_deref(), Some("de"));
         assert_eq!(state.track(TrackKind::Subtitles), None);
         assert!(!state.track(TrackKind::Video).unwrap().still);
+    }
+
+    #[test]
+    fn own_tracks_leave_out_added_files() {
+        let track = |id: i64, selected: bool, external: bool| {
+            map(&[
+                ("type", "audio".into()),
+                ("id", id.into()),
+                ("selected", selected.into()),
+                ("external", external.into()),
+                ("codec", "aac".into()),
+                ("ff-index", (id + 4).into()),
+            ])
+        };
+        let own = |tracks| applied("track-list", Node::Array(tracks)).own_track(TrackKind::Audio).cloned();
+        assert_eq!(own(vec![track(1, false, false), track(2, true, false)]).unwrap().id, 2);
+        let first = own(vec![track(1, false, false), track(2, true, true)]).unwrap();
+        assert_eq!((first.id, first.stream, first.codec.as_deref()), (1, Some(5), Some("aac")));
+        assert_eq!(own(vec![track(1, true, true)]), None);
+    }
+
+    #[test]
+    fn the_strongest_binding_decides_whether_a_key_quits() {
+        let binding = |key: &str, command: &str, priority: i64| {
+            map(&[("key", key.into()), ("cmd", command.into()), ("priority", priority.into())])
+        };
+        let state = applied(
+            "input-bindings",
+            Node::Array(vec![
+                binding("q", "quit", 1),
+                binding("Q", "quit-watch-later", 1),
+                binding("Q", "show-text no", 3),
+                binding("ESC", "quit", -1),
+            ]),
+        );
+        assert!(state.quits("q"));
+        assert!(!state.quits("Q"), "the user has changed it");
+        assert!(!state.quits("ESC"), "inactive");
+        assert!(!state.quits("x"));
+    }
+
+    #[test]
+    fn only_files_count_as_files() {
+        let file = |path: &str| {
+            let mut state = applied("path", path);
+            state.idle = false;
+            state
+        };
+        assert_eq!(file(r"C:\Größe [1] #%20.mp4").file(), Some(Path::new(r"C:\Größe [1] #%20.mp4")));
+        assert!(file(r"\\nas\films\a.mkv").file().is_some());
+        for path in ["https://example.org/a.mp4", "bd://1", "-"] {
+            assert_eq!(file(path).file(), None, "{path}");
+        }
+        let mut state = file(r"C:\live.m3u8");
+        state.apply("demuxer-via-network", true.into());
+        assert_eq!(state.file(), None);
+        assert_eq!(applied("path", r"C:\a.mp4").file(), None, "idle");
     }
 
     #[test]

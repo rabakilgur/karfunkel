@@ -25,7 +25,10 @@ use crate::{
 };
 
 mod playback;
+mod settings;
+pub mod share;
 mod tracks;
+pub mod transcode;
 
 pub use playback::main;
 pub use tracks::{audio, picture, subtitles};

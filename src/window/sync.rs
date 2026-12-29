@@ -5,6 +5,7 @@ use windows::Win32::UI::WindowsAndMessaging::{SW_MAXIMIZE, SW_MINIMIZE, SW_RESTO
 
 use super::{PlayerWindow, native};
 use crate::{
+    menus::{share, transcode},
     player::state::{State, TrackKind},
     theme,
     video_layer::VideoLayer,
@@ -69,10 +70,11 @@ impl PlayerWindow {
     }
 
     /// Keeps the subtitles above the controls while those are visible.
-    pub(super) fn lift_subtitles(&mut self, window: &Window) {
+    pub(super) fn lift_subtitles(&mut self, window: &Window, cx: &App) {
         let covered = theme::CONTROL_ROW + theme::SEEK_BAR;
         // mpv counts as if the window were 720 pixels high.
-        let lift = if self.controls.target() > 0. { covered / window.viewport_size().height * 720. } else { 0. };
+        let shown = self.controls.target() > 0. && !self.sheet.read(cx).is_open();
+        let lift = if shown { covered / window.viewport_size().height * 720. } else { 0. };
         if lift as i64 != self.lift {
             self.lift = lift as i64;
             self.player.set("sub-margin-y-offset", self.lift);
@@ -91,7 +93,6 @@ impl PlayerWindow {
     pub(super) fn player_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let state = self.player.state(cx);
         let (idle, playing, visible) = (state.idle, state.playing(), state.shows_video());
-        let moving = state.track(TrackKind::Video).is_some_and(|track| !track.still);
         let swap_chain = state.swap_chain;
         let title = if idle || state.title.is_empty() { "Karfunkel" } else { &state.title };
         if self.title != title {
@@ -128,15 +129,23 @@ impl PlayerWindow {
             self.update_layer(|layer| layer.set_visible(visible));
         }
 
-        let awake = (playing, playing && moving);
-        if awake != self.awake {
-            self.awake = awake;
-            native::stay_awake(awake.0, awake.1);
-        }
+        self.stay_awake(cx);
         if playing != self.playing {
             self.playing = playing;
             // Appears when paused, and starts the countdown when playing.
             self.show_controls(theme::HIDE_AFTER, window, cx);
+        }
+    }
+
+    /// Keeps the computer awake while it plays, converts or shares something.
+    pub(super) fn stay_awake(&mut self, cx: &App) {
+        let state = self.player.state(cx);
+        let moving = state.track(TrackKind::Video).is_some_and(|track| !track.still);
+        let busy = transcode::converter(cx).read(cx).progress().is_some() || share::sharing(cx).read(cx).on();
+        let awake = (state.playing() || busy, state.playing() && moving);
+        if awake != self.awake {
+            self.awake = awake;
+            native::stay_awake(awake.0, awake.1);
         }
     }
 

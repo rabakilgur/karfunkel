@@ -2,7 +2,7 @@
 
 use gpui::{Context, Window};
 
-use super::{Menu, Page, open_dialog};
+use super::{Menu, Page, open_dialog, settings, share, transcode};
 use crate::{
     icons,
     widgets::{Slider, action_row, choice_row, link_row, slider_row, toggle_row},
@@ -21,8 +21,17 @@ pub fn main(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {
             menu.close(cx);
         }),
     ));
+    let settings = action_row(
+        icons::MENU,
+        "Settings",
+        cx.listener(|menu, _, window, cx| {
+            menu.close(cx);
+            settings::open(window, cx);
+        }),
+    );
+    let convert = transcode::menu_row(menu, cx);
     if idle {
-        return page;
+        return page.rows(convert).row(settings);
     }
     page.row(link_row(
         icons::SPEED,
@@ -37,6 +46,9 @@ pub fn main(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {
         cx.listener(move |menu, _, _, _| menu.player.set("loop-file", if repeat { "no" } else { "inf" })),
         cx,
     ))
+    .rows(convert)
+    .row(share::menu_row(cx))
+    .row(settings)
 }
 
 pub fn speed(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {

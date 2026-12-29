@@ -37,5 +37,6 @@ pub fn icon_button(
         // Windows does not report where the pointer went when it leaves, so the last button would stay lit.
         .when(pointer_inside(window), |button| button.hover(|style| style.bg(theme::hover())))
         .active(|style| style.bg(theme::pressed()))
-        .child(icon(glyph, 17.))
+        // The glyphs of the caption buttons fill their square, all others leave some space.
+        .child(icon(glyph, if glyph == icons::CLOSE { 11. } else { 17. }))
 }

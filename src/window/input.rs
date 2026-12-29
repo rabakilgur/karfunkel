@@ -95,13 +95,17 @@ impl PlayerWindow {
         }));
     }
 
-    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(name) = mpv_key(&event.keystroke) else {
             return;
         };
         cx.stop_propagation();
         if event.keystroke.key == "escape" && self.menu.is_some() {
             return self.close_menu(cx);
+        }
+        // A key held down for too long must not count as the answer to the question it has brought up.
+        if self.player.state(cx).quits(&name) && (event.is_held || self.ask_first(window, cx)) {
+            return;
         }
         // mpv repeats keys itself, so what Windows repeats is dropped.
         if self.key.as_ref() != Some(&name) {
@@ -146,6 +150,7 @@ impl PlayerWindow {
         // Whatever ends one of these reasons to stay calls `show_controls` again.
         let stay = !self.player.state(cx).playing()
             || self.menu.as_ref().is_some_and(|menu| !menu.read(cx).closing())
+            || self.sheet.read(cx).is_open()
             || self.seek_bar.read(cx).dragging()
             || Self::pointer_on_controls(window);
         if !stay {

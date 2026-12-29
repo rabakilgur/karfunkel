@@ -7,14 +7,17 @@ use gpui::{
     Task, TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowOptions, black, canvas, div,
     linear_color_stop, linear_gradient, prelude::*, px, size,
 };
-use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::SW_HIDE};
+use windows::Win32::{
+    Foundation::HWND,
+    UI::WindowsAndMessaging::{SW_HIDE, SW_RESTORE},
+};
 
 use crate::{
-    menus::{Anchor, Menu, Page},
+    menus::{Anchor, Menu, Page, share, transcode},
     player::{Player, PlayerEvent},
     startup, theme,
     video_layer::VideoLayer,
-    widgets::{Blurs, Fade, pointer_inside},
+    widgets::{Blurs, Fade, pointer_inside, sheet::Sheet},
 };
 
 mod controls;
@@ -71,6 +74,7 @@ pub struct PlayerWindow {
     seek_bar: Entity<SeekBar>,
     toast: Entity<Toast>,
     menu: Option<Entity<Menu>>,
+    sheet: Entity<Sheet>,
 
     /// Made when mpv has a picture for the first time.
     layer: Option<VideoLayer>,
@@ -124,7 +128,21 @@ impl PlayerWindow {
             PlayerEvent::Closing => native::show(this.handle, SW_HIDE),
         })
         .detach();
+        let convert = transcode::Convert::init(cx);
+        cx.observe(&convert, |this, _, cx| this.stay_awake(cx)).detach();
+        cx.subscribe_in(&convert, window, |this, _, _: &transcode::CloseApp, window, cx| this.close(window, cx))
+            .detach();
+        let sharing = share::Sharing::init(player.clone(), cx);
+        cx.observe(&sharing, |this, _, cx| this.stay_awake(cx)).detach();
         cx.on_focus_lost(window, Self::restore_focus).detach();
+        let sheet = Sheet::new(player.clone(), cx);
+        cx.observe_in(&sheet, window, |this, sheet, window, cx| {
+            if !sheet.read(cx).is_open() && sheet.read(cx).focus().contains_focused(window, cx) {
+                this.restore_focus(window, cx);
+                this.show_controls(theme::HIDE_AFTER, window, cx);
+            }
+        })
+        .detach();
         cx.observe_window_bounds(window, Self::window_changed).detach();
         cx.observe_window_visibility(window, |this, _, window, cx| this.window_changed(window, cx)).detach();
         cx.observe_window_activation(window, |this, window, cx| {
@@ -136,8 +154,8 @@ impl PlayerWindow {
         .detach();
         cx.observe_window_display(window, |this, window, cx| this.send_refresh_rate(window, cx)).detach();
         let this = cx.weak_entity();
-        window.on_window_should_close(cx, move |_, cx| {
-            let _ = this.update(cx, |this, cx| this.close(cx));
+        window.on_window_should_close(cx, move |window, cx| {
+            let _ = this.update(cx, |this, cx| this.close(window, cx));
             // mpv saves its state first; the app ends when it is done.
             false
         });
@@ -149,6 +167,7 @@ impl PlayerWindow {
             handle,
             focus,
             menu: None,
+            sheet,
             layer: None,
             swap_chain: None,
             size: (0, 0),
@@ -178,7 +197,10 @@ impl PlayerWindow {
         this
     }
 
-    fn close(&self, cx: &mut Context<Self>) {
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ask_first(window, cx) {
+            return;
+        }
         native::show(self.handle, SW_HIDE);
         self.player.quit(cx);
         cx.spawn(async |_, cx| {
@@ -187,6 +209,19 @@ impl PlayerWindow {
             cx.update(|cx| cx.quit());
         })
         .detach();
+    }
+
+    /// Closing would end a running conversion, so the user decides. `true` if the window has to stay for the answer.
+    fn ask_first(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let ask = transcode::converter(cx).clone().update(cx, transcode::Convert::ask);
+        if ask {
+            if native::is_minimized(self.handle) {
+                native::show(self.handle, SW_RESTORE);
+            }
+            self.close_menu(cx);
+            transcode::show(window, cx);
+        }
+        ask
     }
 
     fn open_menu(
@@ -199,8 +234,9 @@ impl PlayerWindow {
         let player = self.player.clone();
         let menu = cx.new(|cx| Menu::new(player, anchor, page, window, cx));
         cx.observe_in(&menu, window, |this, menu, window, cx| {
-            if menu.read(cx).closing() && !this.focus.is_focused(window) {
-                window.focus(&this.focus, cx);
+            // What the menu has opened may have the focus already.
+            if menu.read(cx).closing() && menu.read(cx).focus().contains_focused(window, cx) {
+                this.restore_focus(window, cx);
                 this.show_controls(theme::HIDE_AFTER, window, cx);
             }
         })
@@ -212,7 +248,8 @@ impl PlayerWindow {
     /// The focused row disappears with its page. Without a new focus, all keys would be lost.
     fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let menu = self.menu.as_ref().map(|menu| menu.read(cx)).filter(|menu| !menu.closing());
-        let focus = menu.map_or(&self.focus, Menu::focus).clone();
+        let sheet = Some(self.sheet.read(cx)).filter(|sheet| sheet.is_open());
+        let focus = sheet.map(Sheet::focus).or(menu.map(Menu::focus)).unwrap_or(&self.focus).clone();
         window.focus(&focus, cx);
     }
 
@@ -247,12 +284,13 @@ impl Render for PlayerWindow {
         }
 
         let opacity = self.controls.value(window, cx);
+        let uncovered = 1. - self.sheet.update(cx, |sheet, cx| sheet.opacity(window, cx));
         let shown = opacity > 0. || self.controls.target() > 0.;
         let duration = self.player.state(cx).length().unwrap_or(f64::INFINITY);
         let pixels = f64::from(f32::from(Self::seek_bar_width(window)) * self.scale);
         self.player.show_time(shown.then_some(duration / pixels), cx);
 
-        self.lift_subtitles(window);
+        self.lift_subtitles(window, cx);
 
         let state = self.player.state(cx);
         let (idle, video, started, buffering) = (state.idle, state.shows_video(), state.started, state.buffering);
@@ -278,12 +316,13 @@ impl Render for PlayerWindow {
             .when(!idle && !video && started, |root| root.child(self.audio_screen(cx)))
             .when(idle, |root| root.child(self.idle_screen(cx)))
             .when(buffering, |root| root.child(self.buffering(video)))
-            .when(shown && !idle, |root| {
-                root.child(div().absolute().inset_0().opacity(opacity).child(self.controls(window, cx)))
+            .when(shown && !idle && uncovered > 0., |root| {
+                root.child(div().absolute().inset_0().opacity(opacity * uncovered).child(self.controls(window, cx)))
             })
             .when(shown, |root| {
                 root.child(div().absolute().inset_0().opacity(opacity).child(self.title_bar(window, cx)))
             })
+            .child(self.sheet.clone())
             .child(self.toast.clone())
             .children(self.menu.clone())
             .child(

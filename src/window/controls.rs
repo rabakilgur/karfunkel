@@ -8,9 +8,9 @@ use gpui::{
 use super::{PlayerWindow, shade};
 use crate::{
     icons,
-    menus::{self, Anchor, Menu, Page},
+    menus::{self, Anchor, Menu, Page, share, transcode},
     theme,
-    widgets::{Slider, icon_button, pointer_inside},
+    widgets::{Slider, badge, icon_button, pointer_inside},
 };
 
 const PADDING: f32 = 6.;
@@ -87,7 +87,14 @@ impl PlayerWindow {
                             .child(self.menu_button(4, icons::SUBTITLES, "Subtitles", menus::subtitles, window, cx))
                             .child(self.menu_button(3, icons::AUDIO, "Audio", menus::audio, window, cx))
                             .child(self.menu_button(2, icons::PICTURE, "Picture", menus::picture, window, cx))
-                            .child(self.menu_button(1, icons::MENU, "Menu", menus::main, window, cx))
+                            .child({
+                                let progress = transcode::converter(cx).read(cx).progress();
+                                let sharing = share::sharing(cx).read(cx).on();
+                                div()
+                                    .relative()
+                                    .child(self.menu_button(1, icons::MENU, "Menu", menus::main, window, cx))
+                                    .child(badge(progress, sharing, cx))
+                            })
                             .child({
                                 let (glyph, label) = if fullscreen {
                                     (icons::LEAVE_FULLSCREEN, "Leave fullscreen")
