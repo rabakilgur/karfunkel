@@ -2,8 +2,6 @@
 
 pub const FONT: &str = "Segoe Fluent Icons";
 
-pub const PLAY: &str = "\u{F5B0}";
-pub const PAUSE: &str = "\u{F8AE}";
 pub const REPLAY: &str = "\u{E72C}";
 pub const NEXT: &str = "\u{F8AD}";
 pub const VOLUME_MUTED: &str = "\u{E74F}";

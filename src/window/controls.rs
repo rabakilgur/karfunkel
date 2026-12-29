@@ -1,8 +1,10 @@
 //! The buttons below the seek bar.
 
+use std::time::Duration;
+
 use gpui::{
-    AnimationExt as _, AnyElement, Context, IntoElement, Pixels, Role, SharedString, SpringAnimation, Window, div,
-    prelude::*, px,
+    AnimationExt as _, AnyElement, Context, IntoElement, Pixels, Role, SharedString, SpringAnimation, Window, canvas,
+    div, point, prelude::*, px,
 };
 
 use super::{PlayerWindow, shade};
@@ -10,10 +12,12 @@ use crate::{
     icons,
     menus::{self, Anchor, Menu, Page, share, transcode},
     theme,
-    widgets::{Slider, badge, icon_button, pointer_inside},
+    widgets::{Slider, badge, button, icon, icon_button, play_pause, pointer_inside},
 };
 
 const PADDING: f32 = 6.;
+/// How long the play button takes to change its icon. Most of it happens in the first half.
+const MORPH: Duration = Duration::from_millis(180);
 const VOLUME_WIDTH: f32 = 84.;
 /// Counted from the right.
 pub(super) const GEAR: usize = 1;
@@ -24,13 +28,16 @@ pub(super) fn place(index: usize) -> Pixels {
 }
 
 impl PlayerWindow {
-    pub(super) fn controls(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn controls(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let state = self.player.state(cx);
-        let (glyph, label) = match (state.ended, state.playing()) {
-            (true, _) => (icons::REPLAY, "Play again"),
-            (_, true) => (icons::PAUSE, "Pause"),
-            _ => (icons::PLAY, "Play"),
+        let (ended, playing) = (state.ended, self.pulse.read(cx).playing());
+        let label = match (ended, playing) {
+            (true, _) => "Play again",
+            (_, true) => "Pause",
+            _ => "Play",
         };
+        self.morph.animate_to(if playing { 1. } else { 0. }, MORPH);
+        let pause = self.morph.value(window, cx);
         let (playlist, fullscreen) = (state.playlist_count > 1, state.fullscreen);
         let total = state.length().map(time_text);
         // The last frame starts a little before the end.
@@ -73,11 +80,16 @@ impl PlayerWindow {
                             .px(px(PADDING))
                             .flex()
                             .items_start()
-                            .child(icon_button("play", glyph, label, window).tab_stop(free).on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    this.player.toggle_pause(cx);
-                                },
-                            )))
+                            .child(
+                                button("play", label, window)
+                                    .tab_stop(free)
+                                    .child(if ended {
+                                        icon(icons::REPLAY, 17.).into_any_element()
+                                    } else {
+                                        play_pause_icon(pause).into_any_element()
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_pause(cx))),
+                            )
                             .when(playlist, |row| {
                                 row.child(
                                     icon_button("next", icons::NEXT, "Next", window)
@@ -227,6 +239,21 @@ impl PlayerWindow {
     pub(super) fn seek_bar_width(window: &Window) -> Pixels {
         window.viewport_size().width - theme::MARGIN * 2.
     }
+}
+
+/// The size of the glyphs beside it.
+fn play_pause_icon(pause: f32) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, (), window, _| {
+            let place = |x: f32, y: f32| bounds.center() + point(px(x * 19.), px(y * 19.));
+            match play_pause(pause, place).build() {
+                Ok(path) => window.paint_path(path, theme::text()),
+                Err(error) => log::warn!("play button: {error:#}"),
+            }
+        },
+    )
+    .size_full()
 }
 
 /// A time in seconds as `12:04`, or `1:02:03` from one hour on.

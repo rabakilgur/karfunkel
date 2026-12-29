@@ -3,11 +3,14 @@
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt as _, App, Bounds, Context, Entity, PathBuilder, Pixels, Point, Render, Task, Window,
-    black, canvas, div, point, prelude::*, px, white,
+    Animation, AnimationExt as _, App, Bounds, Context, Entity, PathBuilder, Pixels, Render, Task, Window, black,
+    canvas, div, point, prelude::*, px, white,
 };
 
-use crate::player::{Player, state::State};
+use crate::{
+    player::{Player, state::State},
+    widgets::play_pause,
+};
 
 const DURATION: Duration = Duration::from_millis(600);
 /// Playback only counts as going on after this time. mpv also plays for a moment to step to the next frame, and the app lets it play right before it opens another file.
@@ -15,18 +18,15 @@ const SETTLE: Duration = Duration::from_millis(80);
 /// The size of the disc behind the icon at the end.
 const RADIUS: f32 = 38.;
 
-// The icons' corners, counted in radii of the disc from its centre. They are drawn as paths because text and boxes only grow by whole pixels.
-const PLAY: &[&[(f32, f32)]] = &[&[(-0.27, -0.43), (0.49, 0.), (-0.27, 0.43)]];
-const PAUSE: &[&[(f32, f32)]] = &[
-    &[(-0.33, -0.38), (-0.1, -0.38), (-0.1, 0.38), (-0.33, 0.38)],
-    &[(0.1, -0.38), (0.33, -0.38), (0.33, 0.38), (0.1, 0.38)],
-];
-const CORNER: f32 = 0.06;
-
 pub struct Pulse {
     /// What mpv says, and what was shown last.
     paused: bool,
     shown: bool,
+    /// Whether the next change comes from the user and needs no time to settle.
+    expected: bool,
+    /// Whether the key for the next frame is held, and whether its frames still play. That can go on for longer than `SETTLE`.
+    step_held: bool,
+    stepping: bool,
     /// Every pulse needs an id of its own to start from the beginning.
     count: usize,
     wait: Option<Task<()>>,
@@ -36,8 +36,33 @@ impl Pulse {
     pub fn new(player: &Player, cx: &mut App) -> Entity<Self> {
         cx.new(|cx| {
             cx.observe(player.entity(), Self::follow).detach();
-            Self { paused: false, shown: false, count: 0, wait: None }
+            Self {
+                paused: false,
+                shown: false,
+                expected: false,
+                step_held: false,
+                stepping: false,
+                count: 0,
+                wait: None,
+            }
         })
+    }
+
+    /// Whether something plays, without the moments that do not count.
+    pub fn playing(&self) -> bool {
+        !self.shown
+    }
+
+    /// Says that the user has just paused playback or let it go on.
+    pub fn expect(&mut self) {
+        self.expected = true;
+        self.stepping = false;
+    }
+
+    /// Says that the user holds the key for the next frame, or has let go of it.
+    pub fn step(&mut self, held: bool) {
+        self.step_held = held;
+        self.stepping = held || self.stepping && !self.paused;
     }
 
     fn follow(&mut self, state: Entity<State>, cx: &mut Context<Self>) {
@@ -51,8 +76,13 @@ impl Pulse {
             return;
         }
         self.paused = paused;
+        if self.stepping && !paused {
+            return;
+        }
+        self.stepping &= self.step_held;
+        let at_once = std::mem::take(&mut self.expected) || paused;
         self.wait = Some(cx.spawn(async move |pulse, cx| {
-            if !paused {
+            if !at_once {
                 cx.background_executor().timer(SETTLE).await;
             }
             let _ = pulse.update(cx, |pulse, cx| {
@@ -67,14 +97,14 @@ impl Pulse {
 
 impl Render for Pulse {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let icon = if self.shown { PAUSE } else { PLAY };
+        let pause = if self.shown { 1. } else { 0. };
         div().absolute().inset_0().when(self.count > 0, |place| {
             place.child(div().size_full().with_animation(
                 ("pulse", self.count),
                 Animation::new(DURATION),
                 move |place, progress| {
                     place.child(
-                        canvas(|_, _, _| {}, move |bounds, (), window, _| paint(bounds, icon, progress, window))
+                        canvas(|_, _, _| {}, move |bounds, (), window, _| paint(bounds, pause, progress, window))
                             .size_full(),
                     )
                 },
@@ -84,7 +114,7 @@ impl Render for Pulse {
 }
 
 /// Appears quickly, stays for a moment and fades. It grows all the while, slower and slower.
-fn paint(bounds: Bounds<Pixels>, icon: &[&[(f32, f32)]], progress: f32, window: &mut Window) {
+fn paint(bounds: Bounds<Pixels>, pause: f32, progress: f32, window: &mut Window) {
     let opacity = (progress / 0.2).min((1. - progress) / 0.5).clamp(0., 1.);
     if opacity == 0. {
         return;
@@ -97,33 +127,10 @@ fn paint(bounds: Bounds<Pixels>, icon: &[&[(f32, f32)]], progress: f32, window: 
     for end in [1., -1.] {
         disc.arc_to(point(px(radius), px(radius)), px(0.), false, true, place(end, 0.));
     }
-    let shapes = icon.iter().map(|corners| (rounded(corners, place), white()));
-    for (shape, color) in std::iter::once((disc, black().opacity(0.6))).chain(shapes) {
+    for (shape, color) in [(disc, black().opacity(0.6)), (play_pause(pause, place), white())] {
         match shape.build() {
             Ok(path) => window.paint_path(path, color.opacity(opacity)),
             Err(error) => log::warn!("pulse: {error:#}"),
         }
     }
-}
-
-/// A polygon with rounded corners.
-fn rounded(corners: &[(f32, f32)], place: impl Fn(f32, f32) -> Point<Pixels>) -> PathBuilder {
-    let mut path = PathBuilder::fill();
-    // From a corner a little towards another one.
-    let near = |(x, y): (f32, f32), (to_x, to_y): (f32, f32)| {
-        let part = CORNER / (to_x - x).hypot(to_y - y);
-        place(x + (to_x - x) * part, y + (to_y - y) * part)
-    };
-    for (index, &corner) in corners.iter().enumerate() {
-        let before = corners[(index + corners.len() - 1) % corners.len()];
-        let start = near(corner, before);
-        if index == 0 {
-            path.move_to(start)
-        } else {
-            path.line_to(start)
-        }
-        path.curve_to(near(corner, corners[(index + 1) % corners.len()]), place(corner.0, corner.1));
-    }
-    path.close();
-    path
 }

@@ -129,6 +129,8 @@ pub struct PlayerWindow {
 
     /// How visible the controls and the title bar are.
     controls: Fade,
+    /// The icon on the play button, from play to pause.
+    morph: Fade,
     /// When they may disappear, and the timer that waits for it.
     hide_at: Instant,
     hiding: Option<Task<()>>,
@@ -183,7 +185,7 @@ impl PlayerWindow {
         cx.observe_window_visibility(window, |this, _, window, cx| this.window_changed(window, cx)).detach();
         cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
-                this.release_key();
+                this.release_key(cx);
             }
             this.window_changed(window, cx);
         })
@@ -196,9 +198,10 @@ impl PlayerWindow {
             false
         });
 
+        let pulse = Pulse::new(&player, cx);
         let mut this = Self {
-            pulse: Pulse::new(&player, cx),
             seek_bar: cx.new(|cx| SeekBar::new(player.clone(), window, cx)),
+            pulse,
             toast: Toast::new(player.clone(), cx),
             player,
             handle,
@@ -219,6 +222,7 @@ impl PlayerWindow {
             awake: (false, false),
             lift: 0,
             controls: Fade::new(1.),
+            morph: Fade::new(1.),
             hide_at: Instant::now(),
             hiding: None,
             hovered: false,

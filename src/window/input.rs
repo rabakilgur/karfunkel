@@ -56,7 +56,7 @@ impl PlayerWindow {
                 }
             }))
             .on_key_down(cx.listener(Self::key_down))
-            .on_key_up(cx.listener(|this, _, _, _| this.release_key()))
+            .on_key_up(cx.listener(|this, _, _, cx| this.release_key(cx)))
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -69,7 +69,7 @@ impl PlayerWindow {
             self.press = None;
             self.click = None;
             if std::mem::take(&mut self.click_done) {
-                self.player.toggle_pause(cx);
+                self.toggle_pause(cx);
             }
             self.player.command(&["cycle", "fullscreen"]);
         }
@@ -94,7 +94,7 @@ impl PlayerWindow {
         self.click = Some(cx.spawn(async |this, cx| {
             cx.background_executor().timer(CLICK_DELAY).await;
             let _ = this.update(cx, |this, cx| {
-                this.player.toggle_pause(cx);
+                this.toggle_pause(cx);
                 this.click_done = true;
             });
         }));
@@ -117,6 +117,8 @@ impl PlayerWindow {
         }
         let binding = self.player.state(cx).binding(&name);
         let opens_menu = binding.is_some_and(|command| command.contains("context-menu"));
+        let pauses = binding == Some("cycle pause");
+        let steps = binding == Some("frame-step");
         match key {
             _ if opens_menu => {
                 let right = place(if self.player.state(cx).idle { 0 } else { GEAR });
@@ -142,18 +144,29 @@ impl PlayerWindow {
         }
         // mpv repeats keys itself, so what Windows repeats is dropped.
         if self.key.as_ref() != Some(&name) {
-            self.release_key();
+            self.release_key(cx);
             if self.player.state(cx).replays(&name) {
-                self.player.toggle_pause(cx);
+                self.toggle_pause(cx);
             } else {
+                self.pulse.update(cx, |pulse, _| match () {
+                    _ if pauses => pulse.expect(),
+                    _ if steps => pulse.step(true),
+                    _ => {}
+                });
                 self.player.command(&["keydown", &name]);
             }
             self.key = Some(name);
         }
     }
 
-    pub(super) fn release_key(&mut self) {
+    pub(super) fn toggle_pause(&mut self, cx: &mut Context<Self>) {
+        self.pulse.update(cx, |pulse, _| pulse.expect());
+        self.player.toggle_pause(cx);
+    }
+
+    pub(super) fn release_key(&mut self, cx: &mut Context<Self>) {
         if self.key.take().is_some() {
+            self.pulse.update(cx, |pulse, _| pulse.step(false));
             self.player.command(&["keyup"]);
         }
     }

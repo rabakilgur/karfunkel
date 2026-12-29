@@ -17,13 +17,8 @@ pub fn icon(glyph: &'static str, size: f32) -> Div {
         .child(glyph)
 }
 
-/// A square button in the control row. `label` is for screen readers. The keyboard only reaches it as a `tab_stop`.
-pub fn icon_button(
-    id: impl Into<ElementId>,
-    glyph: &'static str,
-    label: impl Into<SharedString>,
-    window: &Window,
-) -> Stateful<Div> {
+/// A square button in the control row, still without an icon. `label` is for screen readers. The keyboard only reaches it as a `tab_stop`.
+pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, window: &Window) -> Stateful<Div> {
     div()
         .id(id)
         .role(Role::Button)
@@ -39,6 +34,15 @@ pub fn icon_button(
         .when(pointer_inside(window), |button| button.hover(|style| style.bg(theme::hover())))
         .active(|style| style.bg(theme::pressed()))
         .focus_visible(|style| style.border_1().border_color(theme::text()))
-        // The glyphs of the caption buttons fill their square, all others leave some space.
-        .child(icon(glyph, if glyph == icons::CLOSE { 11. } else { 17. }))
+}
+
+/// A `button` with a glyph from `icons`.
+pub fn icon_button(
+    id: impl Into<ElementId>,
+    glyph: &'static str,
+    label: impl Into<SharedString>,
+    window: &Window,
+) -> Stateful<Div> {
+    // The glyphs of the caption buttons fill their square, all others leave some space.
+    button(id, label, window).child(icon(glyph, if glyph == icons::CLOSE { 11. } else { 17. }))
 }

@@ -6,11 +6,12 @@ mod fade;
 mod form;
 mod menu_rows;
 mod panel;
+mod play_pause;
 mod scroll_bar;
 pub mod sheet;
 mod slider;
 
-pub use button::{icon, icon_button};
+pub use button::{button, icon, icon_button};
 pub use controls::{segments, swatches, switch};
 pub use fade::Fade;
 pub use form::{badge, progress_bar, push_button};
@@ -19,6 +20,7 @@ pub use menu_rows::{
     stepper_row, toggle_row, value_row,
 };
 pub use panel::{Blurs, panel};
+pub use play_pause::play_pause;
 pub use scroll_bar::scroll_bar;
 pub use slider::{Drag, GainSlider, Slider, drag_area};
 
