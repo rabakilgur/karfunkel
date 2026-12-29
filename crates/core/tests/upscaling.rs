@@ -28,7 +28,7 @@ const MARKERS: [&str; 11] = [
 
 fn markers(upscaling: Upscaling) -> Vec<&'static str> {
     let mut expected = match upscaling.upscaler {
-        Upscaler::Off | Upscaler::Bilinear | Upscaler::Lanczos | Upscaler::EwaLanczosSharp => vec![],
+        Upscaler::Off | Upscaler::Bilinear | Upscaler::EwaLanczosSharp => vec![],
         Upscaler::Anime4kFast => vec!["Restore-CNN-(M)", "Upscale-CNN-x2-(M)", "Upscale-CNN-x2-(S)"],
         Upscaler::Anime4kQuality => vec!["Restore-CNN-(VL)", "Upscale-CNN-x2-(VL)", "Upscale-CNN-x2-(M)"],
         Upscaler::Fsrcnnx8 => vec!["feature map 2"],

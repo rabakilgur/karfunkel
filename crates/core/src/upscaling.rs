@@ -11,7 +11,6 @@ pub enum Upscaler {
     #[default]
     Off,
     Bilinear,
-    Lanczos,
     EwaLanczosSharp,
     Anime4kFast,
     Anime4kQuality,
@@ -39,10 +38,9 @@ pub struct Upscaling {
 }
 
 impl Upscaler {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 9] = [
         Self::Off,
         Self::Bilinear,
-        Self::Lanczos,
         Self::EwaLanczosSharp,
         Self::Anime4kFast,
         Self::Anime4kQuality,
@@ -55,9 +53,8 @@ impl Upscaler {
     /// The name and a short hint for the menu.
     pub fn label(self) -> (&'static str, &'static str) {
         match self {
-            Self::Off => ("Off", "Standard scaling"),
+            Self::Off => ("Off", "Standard scaling (Lanczos)"),
             Self::Bilinear => ("Bilinear", "Softest, easiest on the GPU"),
-            Self::Lanczos => ("Lanczos", "mpv's default, same as Off"),
             Self::EwaLanczosSharp => ("EWA Lanczos sharp", "Smoother diagonal edges"),
             Self::Anime4kFast => ("Anime4K fast", "For anime, mid-range GPUs"),
             Self::Anime4kQuality => ("Anime4K quality", "For anime, strong GPUs"),
@@ -71,7 +68,7 @@ impl Upscaler {
     /// The bundled shaders, in the order they run.
     fn shaders(self) -> &'static [&'static str] {
         match self {
-            Self::Off | Self::Bilinear | Self::Lanczos | Self::EwaLanczosSharp => &[],
+            Self::Off | Self::Bilinear | Self::EwaLanczosSharp => &[],
             // Anime4K's "mode A" lists from its mpv instructions.
             Self::Anime4kFast => &[
                 "Anime4K_Clamp_Highlights.glsl",
