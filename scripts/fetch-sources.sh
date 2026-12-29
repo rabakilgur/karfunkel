@@ -71,7 +71,9 @@ add_image() {
 }
 
 add_image libmpv
-add_git libmpv mpv https://github.com/mpv-player/mpv.git b0841e8c4d156b8403dc1876c4cbd9011eb583f3
+add libmpv mpv 'https://github.com/mpv-player/mpv.git b0841e8c4d156b8403dc1876c4cbd9011eb583f3 with karfunkel/*.patch' \
+    "git-mini-clone https://github.com/mpv-player/mpv.git b0841e8c4d156b8403dc1876c4cbd9011eb583f3 . && git clone -q https://github.com/playeriv65/rife.cpp.git /tmp/rife && git -C /tmp/rife checkout -q bf43d9e4a77968c826b776215ceccae1b597eb72 && mkdir karfunkel && cp /tmp/rife/players/mpv/patches/000[12]-*.patch '$PWD/scripts/mpv-rife.patch' karfunkel && git apply karfunkel/000*.patch && git apply karfunkel/mpv-rife.patch && cp /tmp/rife/include/rife.h video/filter/"
+add_git libmpv rife.cpp https://github.com/playeriv65/rife.cpp.git bf43d9e4a77968c826b776215ceccae1b597eb72
 add_ffmpeg libmpv baa68e68b34e2de912eb7e94342cebd2545f05ed
 add_git libmpv luajit https://github.com/LuaJIT/LuaJIT.git ea9eb7edb5eac4a9d175d74523db34fac0fa5180
 add_git libmpv libsixel https://github.com/saitoha/libsixel.git f0b705a365563c56f977afaca73997ca68669c62
@@ -114,11 +116,11 @@ with open(sys.argv[2], "w", encoding="utf-8", newline="\n") as result:
 PYTHON
 
 cat > "$out/README.txt" << 'TEXT'
-Source code of the two programs that Karfunkel ships next to its own, libmpv-2.dll and ffmpeg.exe, with all libraries inside them.
+Source code of the programs that Karfunkel ships next to its own, libmpv-2.dll with rife.dll, which it loads, and ffmpeg.exe, with all libraries inside them.
 
 libmpv.txt and ffmpeg.txt list what is inside libmpv-2.dll and ffmpeg.exe: the archive in libraries/, then where it comes from and its revision. The archives leave out the version history.
 
-Both programs were built by scripts/build-runtime.sh and .github/workflows/runtime.yml in https://github.com/rabakilgur/karfunkel, inside the image that FFmpeg-Builds makes for its variant "win64 gpl". The archive of FFmpeg-Builds holds the build steps and patches of the libraries in that image; to build it with these archives instead of downloading, put them into its folder .cache/downloads. Its libdvdcss is not here because the programs were built without it.
+libmpv-2.dll and ffmpeg.exe were built by scripts/build-runtime.sh, and rife.dll by scripts/build-rife.ps1, both run by .github/workflows/runtime.yml in https://github.com/rabakilgur/karfunkel, inside the image that FFmpeg-Builds makes for its variant "win64 gpl". The archive of FFmpeg-Builds holds the build steps and patches of the libraries in that image; to build it with these archives instead of downloading, put them into its folder .cache/downloads. Its libdvdcss is not here because the programs were built without it.
 
 library-licenses.txt holds the licence texts.
 TEXT

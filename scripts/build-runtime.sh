@@ -6,6 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p dist
 dist="$PWD/dist"
+own_patch="$PWD/scripts/mpv-rife.patch"
 work=$(mktemp -d)
 # meson tries out test programs with Wine, which does not accept GitHub's home folder.
 export WINEPREFIX="$work/wine"
@@ -65,7 +66,14 @@ pin https://github.com/afishhh/subrandr.git a41311bb5e382abcc47ef141e2ea1098d22a
 git clone -q --depth=1 -b v0.42.0 https://github.com/mpv-player/mpv.git "$work/mpv"
 cd "$work/mpv"
 [[ $(git rev-parse HEAD) == b0841e8c4d156b8403dc1876c4cbd9011eb583f3 ]]
+# The filter that makes new frames with rife.dll, and what we change about it: it never computes on the processor, takes a new network after a failure, and leaves slides alone.
+checkout "$work/rife" https://github.com/playeriv65/rife.cpp.git bf43d9e4a77968c826b776215ceccae1b597eb72
+git apply "$work"/rife/players/mpv/patches/000[12]-*.patch
+git apply "$own_patch"
+cp "$work/rife/include/rife.h" video/filter/
+sed -i 's/{win32-smtc,zimg}=enabled/{win32-smtc,zimg,rife}=enabled/' ci/build-mingw64-full.sh
 ./ci/build-mingw64-full.sh
+grep -q 'New frames in between (RIFE)' artifact-libmpv/libmpv-2.dll
 grep -q 'mujs-1.3.8' subprojects/mujs.wrap || { echo 'mpv took another version of mujs than fetch-sources.sh'; exit 1; }
 cp artifact-libmpv/libmpv-2.dll "$dist"
 

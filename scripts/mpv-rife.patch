@@ -1,0 +1,70 @@
+diff --git a/filters/f_decoder_wrapper.c b/filters/f_decoder_wrapper.c
+index 6b61ce7..eec9300 100644
+--- a/filters/f_decoder_wrapper.c
++++ b/filters/f_decoder_wrapper.c
+@@ -813,7 +813,9 @@ static bool process_decoded_frame(struct priv *p, struct mp_frame *frame)
+         // Do it here already, or all filters work for these frames. The last
+         // one is shown if the video ends before the target.
+         mp_frame_unref(&p->before_start);
++        // Not so for still images, which rarely have one at the target.
+         if (p->start_pts != MP_NOPTS_VALUE && p->play_dir > 0 &&
++            !p->header->still_image &&
+             mpi->pts < p->start_pts - .005)
+         {
+             p->before_start = *frame;
+diff --git a/video/filter/vf_rife.c b/video/filter/vf_rife.c
+index 051b659..eb862f1 100644
+--- a/video/filter/vf_rife.c
++++ b/video/filter/vf_rife.c
+@@ -282,13 +282,16 @@ static rife_output output_of(struct priv *p, struct mp_image *img)
+     return out;
+ }
+ 
+-// Where nobody has chosen a GPU and none runs the engine, or it computes wrong
+-// pictures, the processor takes its place
++// The processor never takes the place of a GPU, as it is far too slow
+ static void open_network(struct opening *o)
+ {
+     struct priv *p = o->p;
+     bool any = p->opts->gpu == ANY_GPU;
+     o->gpu = any ? p->lib.best_gpu() : p->opts->gpu;
++    if (any && o->gpu == RIFE_PROCESSOR) {
++        o->error = talloc_strdup(o, "no GPU here runs the engine");
++        return;
++    }
+     rife_options options = {
+         .model = p->model,
+         .gpu = o->gpu,
+@@ -297,20 +300,9 @@ static void open_network(struct opening *o)
+         .gpu_megahertz = p->opts->gpu_mhz,
+         .cache = p->cache,
+     };
+-    const char *why = "no GPU here runs the engine";
+     o->r = p->lib.create(&options, &o->video);
+-    if (!o->r && any && p->lib.error_code() == RIFE_WRONG_PICTURE &&
+-        !p->lib.describe_gpu(RIFE_PROCESSOR)->missing) {
+-        why = talloc_strdup(o, p->lib.error());
+-        o->gpu = options.gpu = RIFE_PROCESSOR;
+-        o->r = p->lib.create(&options, &o->video);
+-    }
+-    if (!o->r) {
++    if (!o->r)
+         o->error = talloc_strdup(o, p->lib.error());
+-    } else if (any && o->gpu == RIFE_PROCESSOR) {
+-        MP_INFO(p, "%s; the processor computes: %s\n", why,
+-                p->lib.describe_gpu(o->gpu)->name);
+-    }
+ }
+ 
+ static MP_THREAD_VOID opener(void *arg)
+@@ -456,7 +448,9 @@ static void close_network(struct priv *p)
+     while (unfinished(p) || p->running)
+         mp_cond_wait(&p->wakeup, &p->lock);
+     mp_mutex_unlock(&p->lock);
+-    if (p->r)
++    if (p->r && p->failed) // the GPU may be gone, a new filter needs a new one
++        p->lib.destroy(p->r);
++    else if (p->r)
+         keep(p, p->r, p->gpu, &p->video);
+     p->r = NULL;
+     p->video = (rife_video){0};
