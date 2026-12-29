@@ -167,8 +167,10 @@ impl PlayerWindow {
         cx.on_focus_lost(window, Self::restore_focus).detach();
         let sheet = Sheet::new(player.clone(), cx);
         cx.observe_in(&sheet, window, |this, sheet, window, cx| {
-            if !sheet.read(cx).is_open() && sheet.read(cx).focus().contains_focused(window, cx) {
-                this.restore_focus(window, cx);
+            if !sheet.read(cx).is_open() {
+                if sheet.read(cx).focus().contains_focused(window, cx) {
+                    this.restore_focus(window, cx);
+                }
                 this.show_controls(theme::HIDE_AFTER, window, cx);
             }
         })
@@ -269,9 +271,11 @@ impl PlayerWindow {
         let player = self.player.clone();
         let menu = cx.new(|cx| Menu::new(player, anchor, page, window, cx));
         cx.observe_in(&menu, window, |this, menu, window, cx| {
-            // What the menu has opened may have the focus already.
-            if menu.read(cx).closing() && menu.read(cx).focus().contains_focused(window, cx) {
-                this.restore_focus(window, cx);
+            if menu.read(cx).closing() {
+                // What the menu has opened may have the focus already.
+                if menu.read(cx).focus().contains_focused(window, cx) {
+                    this.restore_focus(window, cx);
+                }
                 this.show_controls(theme::HIDE_AFTER, window, cx);
             }
         })
@@ -286,6 +290,11 @@ impl PlayerWindow {
         let sheet = Some(self.sheet.read(cx)).filter(|sheet| sheet.is_open());
         let focus = sheet.map(Sheet::focus).or(menu.map(Menu::focus)).unwrap_or(&self.focus).clone();
         window.focus(&focus, cx);
+    }
+
+    /// Whether a popover or a sheet is open, which then gets all keys.
+    fn covered(&self, cx: &App) -> bool {
+        self.menu.as_ref().is_some_and(|menu| !menu.read(cx).closing()) || self.sheet.read(cx).is_open()
     }
 
     fn close_menu(&mut self, cx: &mut Context<Self>) {

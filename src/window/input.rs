@@ -11,7 +11,7 @@ use super::{PlayerWindow, keys::mpv_key, native};
 use crate::{
     menus::{self, Anchor},
     theme,
-    widgets::pointer_inside,
+    widgets::{pointer_inside, sheet},
 };
 
 /// How far the pointer may move during a click.
@@ -100,8 +100,15 @@ impl PlayerWindow {
             return;
         };
         cx.stop_propagation();
-        if event.keystroke.key == "escape" && self.menu.is_some() {
-            return self.close_menu(cx);
+        let key = &*event.keystroke.key;
+        // What has the focus has already taken the keys it knows.
+        if self.covered(cx) {
+            match &self.menu {
+                _ if key != "escape" => {}
+                Some(menu) if !menu.read(cx).closing() => self.close_menu(cx),
+                _ => sheet::close(cx),
+            }
+            return;
         }
         // A key held down for too long must not count as the answer to the question it has brought up.
         if self.player.state(cx).quits(&name) && (event.is_held || self.ask_first(window, cx)) {
@@ -153,8 +160,7 @@ impl PlayerWindow {
         self.hiding = None;
         // Whatever ends one of these reasons to stay calls `show_controls` again.
         let stay = !self.player.state(cx).playing()
-            || self.menu.as_ref().is_some_and(|menu| !menu.read(cx).closing())
-            || self.sheet.read(cx).is_open()
+            || self.covered(cx)
             || self.seek_bar.read(cx).dragging()
             || Self::pointer_on_controls(window);
         if !stay {
