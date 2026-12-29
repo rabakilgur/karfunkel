@@ -135,6 +135,9 @@ pub struct Settings {
     pub port: u16,
     /// The properties from `KEPT` that the user has changed.
     mpv: BTreeMap<String, Node>,
+    /// There is a file, but it could not be read. It must not be replaced then.
+    #[serde(skip)]
+    unread: bool,
 }
 
 impl Default for Settings {
@@ -152,6 +155,7 @@ impl Default for Settings {
             play_folder: true,
             port: 80,
             mpv: BTreeMap::new(),
+            unread: false,
         }
     }
 }
@@ -297,10 +301,11 @@ fn read(file: &Path) -> Settings {
     let text = match fs::read(file) {
         Ok(text) => text,
         Err(error) => {
-            if error.kind() != ErrorKind::NotFound {
-                log::error!("{}: {error}", file.display());
+            let unread = error.kind() != ErrorKind::NotFound;
+            if unread {
+                log::error!("nothing will be saved, as the settings could not be read: {}: {error}", file.display());
             }
-            return Settings::default();
+            return Settings { unread, ..Settings::default() };
         }
     };
     serde_json::from_slice(&text).unwrap_or_else(|error| {
@@ -356,6 +361,9 @@ impl Global for Store {}
 
 impl Store {
     fn save(&mut self) {
+        if self.settings.unread {
+            return;
+        }
         let (changes, _) = self.writer.get_or_insert_with(|| {
             let (sender, receiver) = mpsc::channel();
             let write = move || keep_writing(&file(), &receiver);
@@ -437,6 +445,8 @@ pub fn observe(name: &str, value: &Node, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    use std::os::windows::fs::OpenOptionsExt;
+
     use gpui::{point, px, size};
     use karfunkel_core::upscaling::ChromaUpscaler;
 
@@ -503,6 +513,19 @@ mod tests {
         assert_eq!(settings.port, 8000);
         assert_eq!(settings.properties(&defaults()), [("volume", Node::Int(40))]);
         assert!(file.exists());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn a_locked_file_is_not_replaced() {
+        let directory = directory("locked");
+        let file = directory.join("settings.json");
+        assert!(!read(&file).unread, "missing");
+        write(&file, &changed()).unwrap();
+        let lock = fs::OpenOptions::new().read(true).share_mode(0).open(&file).unwrap();
+        assert!(read(&file).unread);
+        drop(lock);
+        assert_eq!(read(&file), changed());
         fs::remove_dir_all(directory).unwrap();
     }
 
