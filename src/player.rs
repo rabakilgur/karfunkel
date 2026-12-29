@@ -17,6 +17,7 @@ use karfunkel_core::{
     paths,
 };
 use windows::Win32::{
+    Foundation::MAX_PATH,
     System::Com::CoTaskMemFree,
     UI::Shell::{FOLDERID_Pictures, KF_FLAG_DEFAULT, SHGetKnownFolderPath},
 };
@@ -283,7 +284,7 @@ impl Link {
             _ => None,
         };
         // A single file brings the rest of its folder along for the next button, but not the folders in there.
-        let siblings = folder && single.as_ref().is_some_and(|file| !Path::new(file).is_dir());
+        let siblings = folder && single.as_deref().is_some_and(has_siblings);
         *self.opened() = single;
         self.send(Request::Set("autocreate-playlist".into(), if siblings { "same" } else { "no" }.into()));
         self.send(Request::Set("directory-mode".into(), if siblings { "ignore" } else { "auto" }.into()));
@@ -306,6 +307,12 @@ impl Request {
             log::error!("{error:#}");
         }
     }
+}
+
+/// Whether mpv can add the rest of this file's folder to the playlist.
+fn has_siblings(file: &str) -> bool {
+    // When a folder's path is too long for Windows' old functions, mpv lists the working directory instead, and the file is lost.
+    file.encode_utf16().count() < MAX_PATH as usize && !Path::new(file).is_dir()
 }
 
 fn is_url(file: &str) -> bool {
@@ -560,6 +567,14 @@ mod tests {
     fn only_paths_are_made_absolute() {
         assert_eq!(absolute("https://example.org/a.m3u8".into()), "https://example.org/a.m3u8");
         assert!(Path::new(&absolute("film.mkv".into())).is_absolute());
+    }
+
+    #[test]
+    fn only_files_in_reach_bring_their_folder() {
+        assert!(has_siblings(r"C:\Filme\film.mkv"));
+        assert!(!has_siblings(&std::env::temp_dir().to_string_lossy()));
+        assert!(!has_siblings(&format!(r"C:\{}\film.mkv", "ü".repeat(260))));
+        assert!(has_siblings(&format!(r"C:\{}\film.mkv", "ü".repeat(240))), "characters count, not bytes");
     }
 
     #[test]
