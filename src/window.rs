@@ -113,6 +113,7 @@ pub struct PlayerWindow {
     scale: f32,
     /// What mpv has asked for last, and what the window is.
     wanted: Wanted,
+    fullscreen: bool,
     maximized: bool,
     minimized: bool,
     /// Whether the layer shows.
@@ -205,6 +206,7 @@ impl PlayerWindow {
             size: (0, 0),
             scale: 0.,
             wanted: Wanted::default(),
+            fullscreen: false,
             maximized: false,
             minimized: false,
             visible: false,

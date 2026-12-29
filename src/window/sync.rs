@@ -42,6 +42,7 @@ impl PlayerWindow {
             self.minimized = minimized;
             self.player.set("window-minimized", minimized);
         }
+        self.follow_fullscreen(window);
         // Neither of these windows knows whether it was maximized before.
         let maximized = if minimized || window.is_fullscreen() { self.maximized } else { window.is_maximized() };
         if maximized != self.maximized {
@@ -108,9 +109,7 @@ impl PlayerWindow {
         // Only what changes at mpv's end counts: until it has heard of a change of the window, it reports the old state.
         let wanted = Wanted::of(state);
         let before = std::mem::replace(&mut self.wanted, wanted);
-        if wanted.fullscreen != before.fullscreen {
-            window.toggle_fullscreen();
-        }
+        self.follow_fullscreen(window);
         if wanted.pinned != before.pinned {
             native::pin(self.handle, wanted.pinned);
         }
@@ -151,6 +150,14 @@ impl PlayerWindow {
         if awake != self.awake {
             self.awake = awake;
             native::stay_awake(awake.0, awake.1);
+        }
+    }
+
+    /// Has to wait while the window is minimized: GPUI would take the place where Windows keeps such windows for the one to return to.
+    fn follow_fullscreen(&mut self, window: &Window) {
+        if self.wanted.fullscreen != self.fullscreen && !native::is_minimized(self.handle) {
+            self.fullscreen = self.wanted.fullscreen;
+            window.toggle_fullscreen();
         }
     }
 
