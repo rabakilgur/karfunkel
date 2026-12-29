@@ -70,7 +70,7 @@ impl Client {
     }
 
     fn send(&mut self, method: &str, path: &str, headers: &str) {
-        write!(self.0, "{method} {path} HTTP/1.1\r\nHost: test\r\n{headers}\r\n").unwrap();
+        write!(self.0, "{method} {path} HTTP/1.1\r\nHost: localhost\r\n{headers}\r\n").unwrap();
     }
 
     fn receive_head(&mut self) -> (u16, HashMap<String, String>) {
@@ -254,6 +254,22 @@ fn nothing_else_is_reachable() {
     }
     assert_eq!(get(&share, &format!("{live}index.m3u8"), "").status, 200);
     assert_eq!(get(&share, "/hls.js", "").status, 200);
+}
+
+/// A website could point its own name at this computer and read the file through the visitor's browser.
+#[test]
+fn foreign_names_get_nothing() {
+    let directory = Directory::new("hosts");
+    let share = Share::start_at(media(&directory.file("clip.mp4", b"clip"), 10.0), LOCAL).unwrap();
+    let file = file_url(&share);
+    let computer = std::env::var("COMPUTERNAME").unwrap();
+    let own = ["192.168.1.10".into(), "[fe80::1]:80".into(), "localhost:8080".into(), computer.to_lowercase()];
+    for host in own.into_iter().chain([format!("{computer}.fritz.box:8080")]) {
+        assert_eq!(get(&share, &file, &format!("Host: {host}\r\n")).status, 200, "{host}");
+    }
+    for host in ["evil.example", "evil.example:80", "192.168.1.10.evil.example", ""] {
+        assert_eq!(get(&share, &file, &format!("Host: {host}\r\n")).status, 403, "{host}");
+    }
 }
 
 #[test]

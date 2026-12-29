@@ -2,9 +2,10 @@
 
 use std::{
     collections::HashMap,
+    env,
     fs::File,
     io::{self, ErrorKind, Read, Seek, SeekFrom, Write},
-    net::{Shutdown, TcpListener, TcpStream},
+    net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
@@ -30,6 +31,8 @@ pub struct Server {
 
 struct Request {
     is_head: bool,
+    /// Asked for under a name that is not this computer's.
+    is_foreign: bool,
     path: String,
     wants_page: bool,
     range: Option<String>,
@@ -137,6 +140,18 @@ fn read_request(mut stream: &TcpStream, buffer: &mut Vec<u8>) -> io::Result<Opti
     Ok(request)
 }
 
+/// Whether `host` is an address or this computer's name, with or without a domain.
+///
+/// A website could otherwise point its own name at this computer and read the file through its visitors' browsers.
+fn is_own_name(host: &str) -> bool {
+    if host.parse::<IpAddr>().is_ok() || host.parse::<SocketAddr>().is_ok() || host.starts_with('[') {
+        return true;
+    }
+    let name = host.split([':', '.']).next().unwrap_or_default();
+    let is_computer = env::var("COMPUTERNAME").is_ok_and(|computer| computer.eq_ignore_ascii_case(name));
+    is_computer || matches!(host.split(':').next(), Some("localhost"))
+}
+
 fn parse_request(head: &str) -> Option<Request> {
     let mut lines = head.split("\r\n");
     let mut words = lines.next()?.split(' ');
@@ -147,12 +162,14 @@ fn parse_request(head: &str) -> Option<Request> {
         _ => return None,
     };
     let path = decode(target.split('?').next()?)?;
-    let mut request = Request { is_head, path, wants_page: false, range: None, keep_alive: version == "HTTP/1.1" };
+    let mut request =
+        Request { is_head, is_foreign: false, path, wants_page: false, range: None, keep_alive: version == "HTTP/1.1" };
     // The address never stands for other content, so there is nothing a condition could compare.
     let mut is_conditional = false;
     for (name, value) in lines.filter_map(|line| line.split_once(':')) {
         let value = value.trim();
         match name.to_ascii_lowercase().as_str() {
+            "host" => request.is_foreign |= !is_own_name(value),
             "accept" => request.wants_page = value.contains("text/html"),
             "range" => request.range = Some(value.to_owned()),
             "if-range" => is_conditional = true,
@@ -168,6 +185,9 @@ fn parse_request(head: &str) -> Option<Request> {
 
 fn answer(shared: &Arc<Shared>, stream: &TcpStream, request: &Request) -> io::Result<()> {
     let text = |status, kind, body: &str| send(stream, request, status, kind, "", body.len() as u64, body.as_bytes());
+    if request.is_foreign {
+        return text("403 Forbidden", "text/plain", "Use the address that Karfunkel shows.");
+    }
     if request.path == "/" {
         if request.wants_page {
             return text("200 OK", "text/html; charset=utf-8", &page(shared));
