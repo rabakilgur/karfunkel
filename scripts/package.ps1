@@ -29,6 +29,7 @@ try {
     $licenses = (New-Item -ItemType Directory -Force (Join-Path $stage 'licenses')).FullName
 
     Copy-Item $program, 'runtime\libmpv-2.dll', 'runtime\ffmpeg.exe', 'README.md', 'LICENSE', 'THIRD-PARTY-NOTICES.md' $stage
+    Copy-Item 'runtime\ffmpeg-README.txt' $licenses
     if (Test-Path 'assets\shaders') {
         Copy-Item 'assets\shaders' (Join-Path $stage 'shaders') -Recurse
     } else {

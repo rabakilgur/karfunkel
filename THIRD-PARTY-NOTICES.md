@@ -20,7 +20,7 @@ Corresponding source:
 Corresponding source:
 
 - FFmpeg: [commit 74e4393595](https://github.com/FFmpeg/FFmpeg/commit/74e4393595), as named by the release
-- Statically linked libraries: `ffmpeg.exe -buildconf` prints the build configuration, which names them. gyan.dev [lists the names](https://www.gyan.dev/ffmpeg/builds/#libraries) too; the page follows the newest build and gives no versions.
+- Statically linked libraries: `licenses/ffmpeg-README.txt` in the download is the build's own readme. It ends with the version or commit of most of them, which their projects publish. It gives none for GnuTLS, GMP, libxml2, Fontconfig, libiconv, zlib, bzip2 and liblzma.
 
 ## GPUI
 
