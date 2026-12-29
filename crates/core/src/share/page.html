@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <title>{{title}}</title>
+    <link rel="icon" href="data:," />
+    <style>
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+        background: #000;
+      }
+      video {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      p {
+        margin: 0;
+        padding: 40vh 1rem 0;
+        color: #fff;
+        font: 1rem system-ui;
+        text-align: center;
+      }
+    </style>
+  </head>
+  <body>
+    <video controls autoplay playsinline></video>
+    <p role="alert" hidden>This file cannot be played, or is no longer shared. Reload the page to try again.</p>
+    <script>
+      const video = document.querySelector("video");
+      const message = document.querySelector("p");
+      // Pairs of address and type, tried one after the other.
+      const sources = {{sources}};
+      let type = "";
+      let position = 0;
+
+      function next() {
+        position = video.currentTime || position;
+        video.onerror = null;
+        if (!sources.length) {
+          video.hidden = true;
+          message.hidden = false;
+          return;
+        }
+        const [url, kind] = sources.shift();
+        type = kind;
+        // Only iPhones lack this, and they play the stream on their own.
+        if (url.endsWith(".m3u8") && window.MediaSource) return stream(url);
+        if (!video.canPlayType(type)) return next();
+        video.onerror = next;
+        video.src = url;
+      }
+
+      function stream(url) {
+        const script = document.createElement("script");
+        script.src = "/hls.js";
+        script.onerror = next;
+        script.onload = () => {
+          const fragLoadPolicy = Hls.DefaultConfig.fragLoadPolicy;
+          // A slow computer may need longer than the usual ten seconds to make a segment.
+          fragLoadPolicy.default.maxTimeToFirstByteMs = 60000;
+          const hls = new Hls({ fragLoadPolicy, startPosition: position });
+          hls.on(Hls.Events.ERROR, (_, error) => {
+            // A segment that is not there will not appear later. Other errors are fatal only after some more attempts.
+            if (!error.fatal && error.response?.code !== 404) return;
+            hls.destroy();
+            next();
+          });
+          hls.loadSource(url);
+          hls.attachMedia(video);
+        };
+        document.head.append(script);
+      }
+
+      video.onloadedmetadata = () => {
+        // A browser that knows only the sound's format plays just that, without an error.
+        if (type.startsWith("video/") && !video.videoWidth) return next();
+        if (position && !video.currentTime) video.currentTime = position;
+        video.play().catch((error) => {
+          if (error.name !== "NotAllowedError") return;
+          // Browsers may refuse to start with sound.
+          video.muted = true;
+          video.play().catch(() => {});
+        });
+      };
+
+      next();
+    </script>
+  </body>
+</html>
