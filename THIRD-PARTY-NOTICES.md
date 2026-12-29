@@ -6,11 +6,17 @@ Karfunkel is licensed under GPL-3.0-or-later, see [LICENSE](LICENSE). It is buil
 
 [mpv](https://mpv.io) 0.42.0 and [FFmpeg](https://ffmpeg.org) 9.1, both licensed under GPL-3.0-or-later. libmpv contains FFmpeg too, at [baa68e6](https://github.com/FFmpeg/FFmpeg/commit/baa68e68b34e2de912eb7e94342cebd2545f05ed). Linked into both are the libraries of [FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds).
 
-[This project's workflow](https://github.com/rabakilgur/karfunkel/blob/main/.github/workflows/runtime.yml) builds them from unmodified sources, except for one [later fix](https://github.com/FFmpeg/FFmpeg/commit/8538c65284488a4d6fb16e1a2f1624269b98e7bc) in FFmpeg and the patches of FFmpeg-Builds. The usual downloads are not used because they contain libdvdcss, which decrypts copy-protected DVDs, and in mpv's case libzvbi, parts of which are under GPL version 2 only and must not be combined with the rest.
+[This project's workflow](https://github.com/rabakilgur/karfunkel/blob/main/.github/workflows/runtime.yml) builds them from unmodified sources, except for the filter below, one [later fix](https://github.com/FFmpeg/FFmpeg/commit/8538c65284488a4d6fb16e1a2f1624269b98e7bc) in FFmpeg and the patches of FFmpeg-Builds. The usual downloads are not used because they contain libdvdcss, which decrypts copy-protected DVDs, and in mpv's case libzvbi, parts of which are under GPL version 2 only and must not be combined with the rest.
 
 The source code of both files and of every library in them is in [third-party-sources.tar](https://github.com/rabakilgur/karfunkel/releases/download/runtime-1/third-party-sources.tar) (1.0 GB). It has two lists that name the origin and exact revision of each part, and the scripts and patches used for building. Only the runtime libraries of the compilers are left out: GCC's come under the GCC Runtime Library Exception, Rust's under MIT or Apache-2.0.
 
 The licence texts of all these libraries are in `licenses/library-licenses.txt` of the download, which is [assets/library-licenses.txt](https://github.com/rabakilgur/karfunkel/blob/main/assets/library-licenses.txt) in the repository.
+
+## rife.cpp (rife.dll) and RIFE (rife-4.25.lite-exits.gguf)
+
+New frames for smoother motion come from [rife.cpp](https://github.com/playeriv65/rife.cpp) 0.2.1 by playeriv65, licensed under Apache-2.0, built from unmodified source. Its filter for mpv, licensed under LGPL-2.1-or-later, is in libmpv-2.dll with a few changes: [scripts/mpv-rife.patch](https://github.com/rabakilgur/karfunkel/blob/main/scripts/mpv-rife.patch).
+
+The network is RIFE 4.25 lite from [Practical-RIFE](https://github.com/hzwer/Practical-RIFE) by hzwer, licensed under MIT and trained further by the author of rife.cpp. The licence texts are in `licenses/library-licenses.txt` of the download, below rife.cpp.
 
 ## GPUI
 

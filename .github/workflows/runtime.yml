@@ -1,4 +1,4 @@
-# Builds libmpv-2.dll, rife.dll and ffmpeg.exe and collects their source. The results are published by hand as the release runtime-<number>: the programs and the model zipped, from where scripts/fetch-runtime.ps1 takes them, and the sources, to which THIRD-PARTY-NOTICES.md links.
+# Builds libmpv-2.dll, rife.dll and ffmpeg.exe and collects their source. The results are published by hand as the prerelease runtime-<number> (only a prerelease, as the app looks for updates in the latest release): the programs and the model zipped, from where scripts/fetch-runtime.ps1 takes them, and the sources, to which THIRD-PARTY-NOTICES.md links.
 name: Runtime
 
 on:

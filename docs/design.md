@@ -20,6 +20,17 @@ GPUI 0.3.0 uses the non-topmost target itself, which is why `vendor/gpui_rendere
 - `src` is the app. mpv is the single source of truth: one thread waits for its events, `src/player/state.rs` folds observed properties into a state, and the interface sends commands back. The window follows mpv's `fullscreen`, `ontop` and similar properties, so key bindings and scripts work as in mpv.
 - With hidden controls nothing is redrawn except the video.
 
+## Smooth motion
+
+"Blend" is mpv's own interpolation, which mixes neighbouring frames. The RIFE choices compute new frames with a neural network: `rife.dll`, built from [rife.cpp](https://github.com/playeriv65/rife.cpp), runs it on the graphics card through Vulkan, and its filter for mpv is built into our `libmpv-2.dll`. `crates/core/src/interpolation.rs` adds that filter to the running video.
+
+- The filter makes as many frames as divide the screen's rate evenly, about 60 per second, and mpv follows the screen, so that every frame stays equally long.
+- When the graphics card is too slow for the chosen level, the filter takes a faster one by itself.
+- It never falls back to the processor or to Vulkan on top of Direct3D 12. If no graphics card can do it, the video plays on as it is and the choice goes back to "Off".
+- The frames take a detour through the computer's memory, so the filter is only there while it is chosen.
+
+`scripts/mpv-rife.patch` holds our changes to the filter. `rife.dll`, the filter and the header they share have to come from the same revision.
+
 ## Thumbnails
 
 thumbfast's method in one process: a second, hidden libmpv instance with cheap decoding options seeks to keyframes and renders small frames in software. It starts with the first hover.

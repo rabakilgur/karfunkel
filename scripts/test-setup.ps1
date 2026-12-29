@@ -26,7 +26,7 @@ $folder = Join-Path ([IO.Path]::GetTempPath()) 'Karfunkel test ü'
 Invoke-Silently $setup "/DIR=`"$folder`""
 $program = Join-Path $folder 'karfunkel.exe'
 Assert 'the program is there' (Test-Path $program)
-Assert 'and what it needs' ((Test-Path "$folder\libmpv-2.dll") -and (Test-Path "$folder\shaders\*") -and (Test-Path "$folder\licenses\rust-crates.txt"))
+Assert 'and what it needs' ((Test-Path "$folder\libmpv-2.dll") -and (Test-Path "$folder\rife.dll") -and (Test-Path "$folder\shaders\*") -and (Test-Path "$folder\licenses\rust-crates.txt"))
 Assert 'Windows lists it' ((Get-ItemProperty $uninstall).DisplayVersion -eq (Get-Item $program).VersionInfo.ProductVersion)
 Assert 'Open with' ((Get-Item $openWith).GetValueNames() -contains 'Karfunkel.Media')
 Assert 'the default apps' ((Get-Item $types).ValueCount -gt 40)

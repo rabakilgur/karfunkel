@@ -109,7 +109,7 @@ for component in sorted(root.iterdir()):
         name = component.name.rsplit("_", 1)[0] + "/" + path.relative_to(component).as_posix()
         places.setdefault(text, set()).add(name)
 with open(sys.argv[2], "w", encoding="utf-8", newline="\n") as result:
-    result.write("Licence texts of the libraries inside libmpv-2.dll and ffmpeg.exe, each after the places in their source where it was found.\n")
+    result.write("Licence texts of the libraries inside libmpv-2.dll and ffmpeg.exe and of rife.dll, each after the places in their source where it was found.\n")
     result.write("These have no licence file, their terms are at the top of their source files: " + ", ".join(sorted(set(without))) + "\n")
     for text, names in places.items():
         result.write("\n" + "=" * 80 + "\n" + "\n".join(sorted(names)) + "\n" + "-" * 80 + "\n" + text + "\n")

@@ -13,6 +13,7 @@ use anyhow::{Context as _, Result, anyhow};
 use async_channel::{Receiver, Sender};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Task};
 use karfunkel_core::{
+    interpolation::{self, Interpolation},
     mpv::{self, EndReason, Event, Mpv, Node},
     paths,
 };
@@ -78,6 +79,8 @@ pub struct Player {
 pub enum PlayerEvent {
     /// Something could not be played or loaded. The text is meant for the user.
     Failed(String),
+    /// The graphics card or something else keeps new frames from being computed, for the reason given. The video goes on without them.
+    NotSmooth(String),
     /// The last file has ended, and the user doesn't want the window to stay.
     Finished,
     /// mpv is shutting down, and the app follows.
@@ -472,6 +475,9 @@ fn run(link: &Link, settings: &Settings, updates: &Sender<Update>) {
                     "mpv can't start with your mpv.conf, so it was ignored".into(),
                 )));
             }
+            if settings.interpolation != Interpolation::Off && !interpolation::installed() {
+                send(Update::Event(PlayerEvent::NotSmooth("rife.dll is missing".into())));
+            }
             Arc::new(mpv)
         }
         Err(error) => {
@@ -509,8 +515,12 @@ fn run(link: &Link, settings: &Settings, updates: &Sender<Update>) {
     loop {
         match mpv.wait_event(-1.) {
             Event::Property { name, .. } if name == "display-swapchain" => send_swap_chain(),
-            // mpv does not report the property when it only sets up its output again.
-            Event::VideoReconfig => send_swap_chain(),
+            Event::VideoReconfig => {
+                // mpv does not report the property when it only sets up its output again.
+                send_swap_chain();
+                // Filters start anew with every video.
+                interpolation::follow_speed(&mpv);
+            }
             Event::Property { name, value } => {
                 // By itself, mpv would end now unless told otherwise. The window does that, as it may have to ask first.
                 if finished && name == "idle-active" && value.as_bool() == Some(true) {
@@ -535,6 +545,10 @@ fn run(link: &Link, settings: &Settings, updates: &Sender<Update>) {
                     "time-pos" => shows(&value, &link.time, &mut sent_time),
                     // Local files have nothing to show here, and must not cost a redraw.
                     "demuxer-cache-time" => shows(&value, &link.buffered, &mut sent_buffered) && network,
+                    "speed" => {
+                        interpolation::follow_speed(&mpv);
+                        true
+                    }
                     "demuxer-via-network" => {
                         network = value.as_bool() == Some(true);
                         let buffered = f64::from_bits(link.buffered.load(Ordering::Relaxed));
@@ -580,6 +594,9 @@ fn run(link: &Link, settings: &Settings, updates: &Sender<Update>) {
             }
             Event::Log { level, prefix, text } => {
                 let text = text.trim();
+                if level == "error" && prefix == "rife" {
+                    send(Update::Event(PlayerEvent::NotSmooth(text.to_owned())));
+                }
                 match &*level {
                     "fatal" | "error" => {
                         log::error!("mpv/{prefix}: {text}");

@@ -14,6 +14,7 @@ use std::{
 
 use gpui::{App, Bounds, Global, Pixels};
 use karfunkel_core::{
+    interpolation::{self, Interpolation},
     mpv::Node,
     paths,
     upscaling::{Upscaler, Upscaling},
@@ -122,6 +123,7 @@ pub struct Settings {
     pub maximized: bool,
     pub quality: Quality,
     pub upscaling: Upscaling,
+    pub interpolation: Interpolation,
     /// The gain of each band in decibels.
     pub equalizer: [f64; BANDS.len()],
     pub even_loudness: bool,
@@ -147,6 +149,7 @@ impl Default for Settings {
             maximized: false,
             quality: Quality::Standard,
             upscaling: Upscaling::default(),
+            interpolation: Interpolation::Off,
             equalizer: [0.; BANDS.len()],
             even_loudness: false,
             mono: false,
@@ -202,6 +205,9 @@ impl Settings {
     /// The mpv commands to run at the start.
     pub fn commands(&self) -> Vec<Vec<String>> {
         let mut commands = Vec::new();
+        if self.interpolation != Interpolation::Off && interpolation::installed() {
+            commands.push(self.interpolation.command());
+        }
         if self.even_loudness {
             commands.push(self.loudness_filter());
         }
@@ -420,6 +426,19 @@ pub fn scale(player: &Player, change: impl FnOnce(&mut Settings), cx: &mut App) 
     let store = cx.global::<Store>();
     for (name, value) in store.settings.scaling(&store.defaults) {
         player.set(name, value);
+    }
+}
+
+/// Chooses how motion between two frames gets smoother: with mpv's `blend` of both, with new ones, or not at all.
+pub fn smooth(player: &Player, blend: bool, interpolation: Interpolation, cx: &mut App) {
+    update(cx, |settings| settings.interpolation = interpolation);
+    player.command(&interpolation.command());
+    set(player, "interpolation", blend, cx);
+    // Each frame only stays equally long when mpv follows the screen instead of the sound.
+    if blend || interpolation != Interpolation::Off {
+        set(player, "video-sync", "display-resample", cx);
+    } else {
+        reset(player, "video-sync", cx);
     }
 }
 

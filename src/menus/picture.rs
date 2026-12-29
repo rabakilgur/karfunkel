@@ -1,7 +1,10 @@
 //! The popover of the picture button.
 
 use gpui::{Context, Window};
-use karfunkel_core::upscaling::{ChromaUpscaler, Upscaler};
+use karfunkel_core::{
+    interpolation::Interpolation,
+    upscaling::{ChromaUpscaler, Upscaler},
+};
 
 use super::{
     Menu, Page,
@@ -65,6 +68,15 @@ const PEAKS: &[Choice] = &[
     ("1500 nits", "", "1500"),
 ];
 
+/// The ways to smoother motion, and whether mpv blends for them.
+const MOTIONS: [(&str, &str, bool, Interpolation); 5] = [
+    ("Off", "The frames of the video", false, Interpolation::Off),
+    ("Blend", "Mixes two frames, easy on the GPU", true, Interpolation::Off),
+    ("RIFE fast", "New frames, mid-range GPUs", false, Interpolation::Fast),
+    ("RIFE balanced", "Fewer errors around edges", false, Interpolation::Balanced),
+    ("RIFE quality", "Finest motion, strong GPUs", false, Interpolation::Quality),
+];
+
 pub fn picture(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {
     let state = menu.player.state(cx);
     let page = Page::new("Picture");
@@ -73,7 +85,6 @@ pub fn picture(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page 
     }
     let changed = COLORS.iter().any(|(_, property)| state.number(property) != 0.);
     let (fills, deband) = (state.number("panscan") > 0., state.is_on("deband"));
-    let smooth = state.is_on("interpolation") && state.text("video-sync").starts_with("display-");
     let rotation = choices::label(ROTATIONS, &state.text("video-rotate"));
     let deinterlace = choices::label(DEINTERLACE, &state.text("deinterlace"));
     let tone_mapping = choices::label(TONE_MAPPING, &state.text("tone-mapping"));
@@ -88,6 +99,12 @@ pub fn picture(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page 
         "Upscaling",
         upscaler,
         cx.listener(|menu, _, _, cx| menu.push(self::upscaling, cx)),
+    ))
+    .row(link_row(
+        icons::MOTION,
+        "Smooth motion",
+        MOTIONS[motion(menu, cx)].0,
+        cx.listener(|menu, _, _, cx| menu.push(motions, cx)),
     ))
     .row(link_row(
         icons::COLORS,
@@ -123,20 +140,28 @@ pub fn picture(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page 
         cx.listener(move |menu, _, _, cx| settings::set(&menu.player, "deband", !deband, cx)),
         cx,
     ))
-    .row(toggle_row(
-        icons::MOTION,
-        "Smooth motion",
-        smooth,
-        cx.listener(move |menu, _, _, cx| {
-            settings::set(&menu.player, "interpolation", !smooth, cx);
-            if smooth {
-                settings::reset(&menu.player, "video-sync", cx);
-            } else {
-                settings::set(&menu.player, "video-sync", "display-resample", cx);
-            }
-        }),
-        cx,
-    ))
+}
+
+/// The number of the current one in `MOTIONS`.
+fn motion(menu: &Menu, cx: &Context<Menu>) -> usize {
+    let state = menu.player.state(cx);
+    let blend = state.is_on("interpolation") && state.text("video-sync").starts_with("display-");
+    let interpolation = settings::get(cx).interpolation;
+    MOTIONS
+        .iter()
+        .position(|&(_, _, blends, other)| other == interpolation && blends == blend)
+        .or_else(|| MOTIONS.iter().position(|&(_, _, _, other)| other == interpolation))
+        .unwrap_or(0)
+}
+
+fn motions(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {
+    let current = motion(menu, cx);
+    Page::new("Smooth motion").rows(MOTIONS.iter().enumerate().map(|(index, &(label, hint, blend, interpolation))| {
+        let on_click = cx.listener(move |menu: &mut Menu, _, _, cx| {
+            settings::smooth(&menu.player, blend, interpolation, cx);
+        });
+        hint_choice_row(label, label, hint, index == current, on_click)
+    }))
 }
 
 fn colors(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {

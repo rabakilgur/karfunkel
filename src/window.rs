@@ -7,6 +7,7 @@ use gpui::{
     StyleRefinement, Task, TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowOptions, black,
     canvas, div, linear_color_stop, linear_gradient, prelude::*, px, size,
 };
+use karfunkel_core::interpolation::Interpolation;
 use windows::Win32::{
     Foundation::HWND,
     UI::WindowsAndMessaging::{SW_HIDE, SW_RESTORE},
@@ -164,6 +165,11 @@ impl PlayerWindow {
         cx.observe_in(player.entity(), window, |this, _, window, cx| this.player_changed(window, cx)).detach();
         cx.subscribe_in(player.entity(), window, |this, _, event, window, cx| match event {
             PlayerEvent::Failed(message) => toast::show(message.clone(), cx),
+            // Otherwise it would fail again with every video.
+            PlayerEvent::NotSmooth(reason) => {
+                settings::smooth(&this.player, false, Interpolation::Off, cx);
+                toast::show(format!("Smooth motion is off: {reason}"), cx);
+            }
             PlayerEvent::Finished => this.close(window, cx),
             PlayerEvent::Closing => this.leave(cx),
         })
