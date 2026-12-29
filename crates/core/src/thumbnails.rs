@@ -3,6 +3,7 @@
 //! The method and most options are thumbfast's (<https://github.com/po5/thumbfast>).
 
 use std::{
+    collections::VecDeque,
     sync::{Arc, Condvar, Mutex, MutexGuard},
     thread,
     time::{Duration, Instant},
@@ -12,11 +13,21 @@ use anyhow::{Result, bail};
 
 use crate::mpv::{EndReason, Event, Mpv, SoftwareRenderer};
 
+/// What to make a frame of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Request {
+    /// In seconds.
+    pub time: f64,
+    /// Exact frames take longer, others may be as far away as the next keyframe.
+    pub exact: bool,
+    /// Whether it came with `Thumbnailer::request_strip`.
+    pub strip: bool,
+}
+
 /// A small frame as tightly packed, opaque BGRA.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Thumbnail {
-    /// The requested time in seconds, not the exact time of the frame.
-    pub time: f64,
+    pub request: Request,
     pub width: u32,
     pub height: u32,
     pub pixels: Vec<u8>,
@@ -41,7 +52,7 @@ struct State {
     path: Option<String>,
     /// Counts the calls of `set_file`, so results for an earlier file are recognised.
     generation: u64,
-    time: Option<f64>,
+    wanted: VecDeque<Request>,
     closed: bool,
 }
 
@@ -66,7 +77,7 @@ impl Thumbnailer {
         let max = (max_width.max(1), max_height.max(1));
         thread::spawn(move || {
             loop {
-                if worker.wait(|state| state.time.is_none() || state.path.is_none()).closed {
+                if worker.wait(|state| state.wanted.is_empty() || state.path.is_none()).closed {
                     return;
                 }
                 // Returns when closed, or when mpv is broken or too slow; the next request then gets a new instance. Ending mpv takes as long as whatever mpv itself waits for, such as a network drive that does not answer.
@@ -83,16 +94,24 @@ impl Thumbnailer {
         let mut state = self.shared.lock();
         state.path = path.filter(|path| !path.contains("://")).map(str::to_owned);
         state.generation += 1;
-        state.time = None;
+        state.wanted.clear();
         self.shared.changed.notify_one();
     }
 
-    /// Asks for the frame near `time` seconds. A newer request replaces one that has not started yet.
+    /// Asks for the frame near `time` seconds. A newer request replaces what has not started yet.
     pub fn request(&self, time: f64) {
-        if time.is_finite() {
-            self.shared.lock().time = Some(time);
-            self.shared.changed.notify_one();
-        }
+        self.want([Request { time, exact: false, strip: false }].into());
+    }
+
+    /// Asks for several frames, one after the other, each with its time and whether it has to be exact. This too replaces what has not started yet.
+    pub fn request_strip(&self, frames: impl IntoIterator<Item = (f64, bool)>) {
+        self.want(frames.into_iter().map(|(time, exact)| Request { time, exact, strip: true }).collect());
+    }
+
+    fn want(&self, mut wanted: VecDeque<Request>) {
+        wanted.retain(|request| request.time.is_finite());
+        self.shared.lock().wanted = wanted;
+        self.shared.changed.notify_one();
     }
 }
 
@@ -159,7 +178,7 @@ struct Hidden<'a> {
 /// What is needed to seek in the loaded file.
 struct Video {
     /// Short files are cheap to seek exactly, and often have only one keyframe.
-    exact: bool,
+    short: bool,
     /// Degrees clockwise; the software renderer leaves this to us.
     rotation: i64,
 }
@@ -202,13 +221,13 @@ impl Hidden<'_> {
         let scale = (f64::from(max.0) / shown_width as f64).min(f64::from(max.1) / shown_height as f64);
         let fit = |size: i64| ((size as f64 * scale).round() as u32).max(1);
         (self.width, self.height) = (fit(width), fit(height));
-        let exact = self.mpv.get("duration").as_f64().is_some_and(|duration| duration < 30.0);
-        Ok(Some(Video { exact, rotation }))
+        let short = self.mpv.get("duration").as_f64().is_some_and(|duration| duration < 30.0);
+        Ok(Some(Video { short, rotation }))
     }
 
     /// Seeks and draws the frame there.
-    fn seek(&mut self, video: &Video, time: f64) -> Result<()> {
-        let flags = if video.exact { "absolute+exact" } else { "absolute+keyframes" };
+    fn seek(&mut self, video: &Video, Request { time, exact, .. }: Request) -> Result<()> {
+        let flags = if exact || video.short { "absolute+exact" } else { "absolute+keyframes" };
         self.mpv.command_async(&["seek", &format!("{:.3}", time.max(0.0)), flags])?;
         let deadline = Instant::now() + PATIENCE;
         // Both are needed: playback also restarts when a seek ends without a new frame, for example past the last one.
@@ -225,12 +244,12 @@ impl Hidden<'_> {
         Ok(())
     }
 
-    fn thumbnail(&self, video: &Video, time: f64) -> Thumbnail {
+    fn thumbnail(&self, video: &Video, request: Request) -> Thumbnail {
         let (width, height) = (self.width as usize, self.height as usize);
         let frame = &self.pixels[..width * height * 4];
         let (mut pixels, width, height) = rotate(frame, width, height, video.rotation);
         pixels.iter_mut().skip(3).step_by(4).for_each(|alpha| *alpha = 255);
-        Thumbnail { time, width: width as u32, height: height as u32, pixels }
+        Thumbnail { request, width: width as u32, height: height as u32, pixels }
     }
 }
 
@@ -255,7 +274,7 @@ fn rotate(pixels: &[u8], width: usize, height: usize, degrees: i64) -> (Vec<u8>,
 
 fn serve(shared: &Shared, max: (u32, u32), on_thumbnail: &dyn Fn(Thumbnail)) -> Result<()> {
     // Without an instance nothing takes the request, and keeping it would retry forever.
-    let give_up = |_: &anyhow::Error| shared.lock().time = None;
+    let give_up = |_: &anyhow::Error| shared.lock().wanted.clear();
     let mpv = Mpv::new(OPTIONS).inspect_err(give_up)?;
     let mut hidden = Hidden {
         renderer: SoftwareRenderer::new(&mpv, || {}).inspect_err(give_up)?,
@@ -268,21 +287,21 @@ fn serve(shared: &Shared, max: (u32, u32), on_thumbnail: &dyn Fn(Thumbnail)) -> 
     // The file the instance has open, by generation. The inner `None` is a file without pictures, which is not tried again.
     let mut loaded: Option<(u64, Option<Video>)> = None;
     loop {
-        let (path, generation, time) = {
+        let (path, generation, request) = {
             let mut state = shared.wait(|state| {
-                state.time.is_none() && loaded.as_ref().is_none_or(|(generation, _)| *generation == state.generation)
+                state.wanted.is_empty() && loaded.as_ref().is_none_or(|(generation, _)| *generation == state.generation)
             });
             if state.closed {
                 return Ok(());
             }
-            (state.path.clone(), state.generation, state.time.take())
+            (state.path.clone(), state.generation, state.wanted.pop_front())
         };
         if loaded.as_ref().is_some_and(|(old, _)| *old != generation) {
             // Lets go of the old file right away, so it can be renamed or deleted.
             mpv.command_async(&["stop"])?;
             loaded = None;
         }
-        let (Some(path), Some(time)) = (path, time) else {
+        let (Some(path), Some(request)) = (path, request) else {
             continue;
         };
         if loaded.is_none() {
@@ -291,13 +310,13 @@ fn serve(shared: &Shared, max: (u32, u32), on_thumbnail: &dyn Fn(Thumbnail)) -> 
         let Some((_, Some(video))) = &loaded else {
             continue;
         };
-        hidden.seek(video, time)?;
+        hidden.seek(video, request)?;
         let current = {
             let state = shared.lock();
             !state.closed && state.generation == generation
         };
         if current {
-            on_thumbnail(hidden.thumbnail(video, time));
+            on_thumbnail(hidden.thumbnail(video, request));
         }
     }
 }

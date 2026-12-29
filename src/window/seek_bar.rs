@@ -1,21 +1,22 @@
-//! The seek bar and the card with the thumbnail above it.
+//! The seek bar, the card with the thumbnail above it, and the strip of frames that a drag upwards opens.
 
 use std::{sync::Arc, time::Duration};
 
 use gpui::{
-    Anchor, App, Bounds, Context, FontWeight, Hsla, MouseMoveEvent, Pixels, Render, RenderImage, Role, Window,
-    anchored, canvas, div, fill, img, point, prelude::*, px, size,
+    Anchor, App, Bounds, Context, Div, Entity, FontWeight, Hsla, MouseMoveEvent, Pixels, Render, RenderImage, Role,
+    Window, anchored, canvas, div, fill, img, point, prelude::*, px, size,
 };
 use karfunkel_core::thumbnails::{Thumbnail, Thumbnailer};
 
-use super::controls::time_text;
+use super::{controls::time_text, pulse::Pulse, strip::Strip};
 use crate::{
+    icons,
     player::{
         Player,
         state::{State, TrackKind},
     },
     theme,
-    widgets::{Drag, Fade, drag_area, panel, pointer_inside},
+    widgets::{Drag, Fade, drag_area, icon_button, panel, pointer_inside},
 };
 
 /// The largest thumbnail, in logical pixels.
@@ -24,13 +25,24 @@ const THUMB: f32 = 13.;
 const GAP: f32 = 2.;
 /// How fast the thumb grows.
 const GROW: Duration = Duration::from_millis(80);
+/// How far above the bar a drag opens the strip, and how close to it the drag closes the strip again.
+const PULL: Pixels = px(40.);
+const LET_GO: Pixels = px(12.);
+/// How far the pointer may move during a click on the strip.
+const SLACK: f32 = 4.;
 
 pub struct SeekBar {
     player: Player,
+    pulse: Entity<Pulse>,
     /// Where the pointer is, from 0 to 1.
     hover: Option<f32>,
     /// The time under the thumb while it is dragged.
     dragged: Option<f64>,
+    /// Where the pointer was last in a drag that moves in small steps, and how far it has come.
+    pulled: Option<(Pixels, f32)>,
+    /// The position before the drag.
+    before: f64,
+    strip: Option<Strip>,
     grow: Fade,
     /// The card stays at the last position while it fades out.
     card: Fade,
@@ -43,7 +55,7 @@ pub struct SeekBar {
 }
 
 impl SeekBar {
-    pub fn new(player: Player, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(player: Player, pulse: Entity<Pulse>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (thumbnails, received) = async_channel::unbounded();
         cx.spawn_in(window, async move |bar, cx| {
             while let Ok(thumbnail) = received.recv().await {
@@ -62,6 +74,12 @@ impl SeekBar {
                 }
                 // A drag ends with its file, or it would run on through the whole folder.
                 bar.dragged = None;
+                if let Some(mut strip) = bar.strip.take() {
+                    if strip.is_open() && strip.resume {
+                        bar.player.set("pause", false);
+                    }
+                    Self::drop_images(strip.take_frames(), window);
+                }
                 bar.hover = None;
                 bar.card = Fade::new(0.);
                 bar.replace_image(None, window);
@@ -69,10 +87,22 @@ impl SeekBar {
             }
         })
         .detach();
+        cx.observe(&pulse, |bar, pulse, cx| {
+            if pulse.read(cx).playing() && bar.strip().is_some() {
+                // If the pointer is still held, it has nothing to move any more.
+                bar.dragged = None;
+                bar.close_strip(false, cx);
+            }
+        })
+        .detach();
         Self {
             player,
+            pulse,
             hover: None,
             dragged: None,
+            pulled: None,
+            before: 0.,
+            strip: None,
             grow: Fade::new(0.),
             card: Fade::new(0.),
             card_at: 0.,
@@ -87,23 +117,44 @@ impl SeekBar {
         self.dragged.is_some()
     }
 
+    /// The open strip.
+    fn strip(&self) -> Option<&Strip> {
+        self.strip.as_ref().filter(|strip| strip.is_open())
+    }
+
+    /// How finely the open strip shows the position.
+    pub fn strip_scale(&self) -> Option<f64> {
+        self.strip().map(Strip::seconds_per_pixel)
+    }
+
     fn show(&mut self, thumbnail: Thumbnail, window: &mut Window, cx: &mut Context<Self>) {
+        let request = thumbnail.request;
+        let wanted = if request.strip { self.strip().is_some() } else { self.hover.is_some() };
         // Late frames, perhaps of the last file, are of no use any more.
-        if self.hover.is_none() {
+        if !wanted {
             return;
         }
         let pixels = image::RgbaImage::from_raw(thumbnail.width, thumbnail.height, thumbnail.pixels);
         let image = pixels.map(|pixels| Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])));
-        self.replace_image(image, window);
+        if !request.strip {
+            self.replace_image(image, window);
+        } else if let (Some(strip), Some(image)) = (&mut self.strip, image) {
+            let old = strip.add(request.time, request.exact, image);
+            Self::drop_images(old, window);
+        }
         cx.notify();
     }
 
-    /// GPUI keeps every image on the graphics card until it is dropped by hand.
     fn replace_image(&mut self, image: Option<Arc<RenderImage>>, window: &mut Window) {
-        if let Some(old) = std::mem::replace(&mut self.image, image)
-            && let Err(error) = window.drop_image(old)
-        {
-            log::warn!("thumbnail: {error:#}");
+        Self::drop_images(std::mem::replace(&mut self.image, image), window);
+    }
+
+    /// GPUI keeps every image on the graphics card until it is dropped by hand.
+    fn drop_images(images: impl IntoIterator<Item = Arc<RenderImage>>, window: &mut Window) {
+        for image in images {
+            if let Err(error) = window.drop_image(image) {
+                log::warn!("thumbnail: {error:#}");
+            }
         }
     }
 
@@ -112,22 +163,29 @@ impl SeekBar {
             return;
         }
         self.hover = Some(position);
+        cx.notify();
+        // The strip takes the place of the card.
+        if self.strip().is_some() {
+            return;
+        }
         self.card_at = position;
-        let state = self.player.state(cx);
-        let video = state.track(TrackKind::Video).is_some_and(|track| !track.still);
-        if let (Some(duration), true) = (state.length(), video) {
-            let thumbnailer = self.thumbnailer.get_or_insert_with(|| {
-                let pixels = |length: f32| (length * window.scale_factor()).round() as u32;
-                let sender = self.thumbnails.clone();
-                let thumbnailer = Thumbnailer::new(pixels(THUMBNAIL.0), pixels(THUMBNAIL.1), move |thumbnail| {
-                    let _ = sender.try_send(thumbnail);
-                });
-                thumbnailer.set_file(self.path.as_deref());
-                thumbnailer
-            });
+        if let (Some(duration), Some(thumbnailer)) = (self.player.state(cx).length(), self.thumbnailer(window, cx)) {
             thumbnailer.request(f64::from(position) * duration);
         }
-        cx.notify();
+    }
+
+    /// Makes the frames, if the file has any.
+    fn thumbnailer(&mut self, window: &Window, cx: &App) -> Option<&Thumbnailer> {
+        self.player.state(cx).track(TrackKind::Video).filter(|track| !track.still)?;
+        Some(self.thumbnailer.get_or_insert_with(|| {
+            let pixels = |length: f32| (length * window.scale_factor()).round() as u32;
+            let sender = self.thumbnails.clone();
+            let thumbnailer = Thumbnailer::new(pixels(THUMBNAIL.0), pixels(THUMBNAIL.1), move |thumbnail| {
+                let _ = sender.try_send(thumbnail);
+            });
+            thumbnailer.set_file(self.path.as_deref());
+            thumbnailer
+        }))
     }
 
     fn pointer_on_bar(window: &Window) -> bool {
@@ -142,10 +200,34 @@ impl SeekBar {
         if phase != Drag::Start && self.dragged.is_none() {
             return;
         }
-        let released = phase == Drag::End;
-        let time = f64::from(position) * duration;
+        let pointer = window.mouse_position();
+        let above = window.viewport_size().height - theme::CONTROL_ROW - theme::SEEK_BAR - pointer.y;
+        if phase == Drag::Start {
+            self.pulled = None;
+            self.before = self.player.time();
+        } else if self.pulled.is_none() && above > PULL {
+            self.pulled = Some((pointer.x, 0.));
+            self.open_strip(duration, cx);
+        } else if self.pulled.is_some() && above < LET_GO {
+            self.pulled = None;
+            self.close_strip(true, cx);
+        }
+        let time = match (self.pulled, self.dragged) {
+            (Some(_), Some(from)) => from + self.pull(pointer.x),
+            _ => f64::from(position) * duration,
+        };
+        self.go_to(time.clamp(0., duration), phase == Drag::End, cx);
+        if self.pulled.is_some() {
+            self.hover = None;
+        } else {
+            self.hover_at(position, window, cx);
+        }
+    }
+
+    /// Shows a time, and stays there once the pointer is `released`.
+    fn go_to(&mut self, time: f64, released: bool, cx: &mut Context<Self>) {
         if self.dragged != Some(time) || released {
-            self.player.seek(time, released);
+            self.player.seek(time, released || self.pulled.is_some());
         }
         self.dragged = (!released).then_some(time);
         if released {
@@ -155,8 +237,85 @@ impl SeekBar {
                 cx.notify();
             });
         }
-        self.hover_at(position, window, cx);
         cx.notify();
+    }
+
+    /// Notes where the pointer is and returns how many seconds it has moved to the right on the strip.
+    fn pull(&mut self, x: Pixels) -> f64 {
+        let (last, way) = self.pulled.unwrap_or((x, 0.));
+        let moved = f32::from(x - last);
+        self.pulled = Some((x, way + moved.abs()));
+        f64::from(moved) * self.strip.as_ref().map_or(0., Strip::seconds_per_pixel)
+    }
+
+    /// Playback has to wait while the strip is open.
+    fn open_strip(&mut self, duration: f64, cx: &mut Context<Self>) {
+        if self.strip().is_some() {
+            return;
+        }
+        let state = self.player.state(cx);
+        let (time, resume) = (self.dragged.unwrap_or(state.time), !state.paused);
+        // One that is still fading out keeps its frames.
+        let old = self.strip.take();
+        self.strip = Some(Strip::new(duration, time, self.before, resume).with_frames_of(old));
+        self.pulse.update(cx, |pulse, _| pulse.quiet = true);
+        self.player.set("pause", true);
+        // So far, the drag has only gone to keyframes.
+        self.player.seek(time, true);
+        cx.notify();
+    }
+
+    /// `resume` lets playback go on if it did before.
+    fn close_strip(&mut self, resume: bool, cx: &mut Context<Self>) {
+        let Some(strip) = self.strip.as_mut().filter(|strip| strip.is_open()) else {
+            return;
+        };
+        strip.close();
+        let resume = resume && strip.resume;
+        self.pulse.update(cx, |pulse, _| pulse.quiet = resume);
+        if resume {
+            self.player.set("pause", false);
+        }
+        if let Some(thumbnailer) = &self.thumbnailer {
+            thumbnailer.request_strip([]);
+        }
+        cx.notify();
+    }
+
+    /// Goes back to where everything was before the strip was opened. `false` if it is not open.
+    pub fn cancel(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(before) = self.strip().map(|strip| strip.before) else {
+            return false;
+        };
+        self.go_to(before, true, cx);
+        self.close_strip(true, cx);
+        true
+    }
+
+    /// The frames follow the pointer, so time runs against it. A click goes to the time under the pointer.
+    fn drag_strip(&mut self, phase: Drag, window: &mut Window, cx: &mut Context<Self>) {
+        let x = window.mouse_position().x;
+        let Some(strip) = self.strip.as_mut().filter(|strip| strip.is_open()) else {
+            return;
+        };
+        if phase == Drag::Start {
+            strip.slide(false);
+            self.dragged = Some(strip.time());
+            self.pulled = Some((x, 0.));
+            return;
+        }
+        let Some(mut time) = self.dragged else {
+            return;
+        };
+        time -= self.pull(x);
+        let clicked = phase == Drag::End && self.pulled.is_some_and(|(_, way)| way < SLACK);
+        if let (true, Some(strip)) = (clicked, &mut self.strip) {
+            let distance = f32::from(x - window.viewport_size().width / 2.);
+            time = strip.time() + f64::from(distance) * strip.seconds_per_pixel();
+            strip.slide(true);
+        }
+        let duration = self.player.state(cx).length().unwrap_or(0.);
+        self.go_to(time.clamp(0., duration), phase == Drag::End, cx);
     }
 
     /// The card that follows the pointer.
@@ -201,6 +360,42 @@ impl SeekBar {
                         ),
                 ),
         )
+    }
+}
+
+impl SeekBar {
+    fn render_strip(
+        &mut self,
+        time: f64,
+        over_video: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let mut unused = Vec::new();
+        let there = self.strip.as_mut()?.update(time, window, cx, &mut unused);
+        Self::drop_images(unused, window);
+        if !there {
+            self.strip = None;
+        }
+        let missing = self.strip.as_mut()?.missing(window);
+        if let (Some(missing), Some(thumbnailer)) = (missing, self.thumbnailer(window, cx)) {
+            thumbnailer.request_strip(missing);
+        }
+        let this = cx.entity().downgrade();
+        let area = drag_area("strip", 0., window, cx, move |_, phase, window, cx| {
+            let _ = this.update(cx, |bar, cx| bar.drag_strip(phase, window, cx));
+        });
+        let cancel = icon_button("cancel", icons::CLOSE, "Cancel", window)
+            .absolute()
+            .top(px(8.))
+            .right(px(8.))
+            .occlude()
+            .bg(theme::solid_panel())
+            .on_click(cx.listener(|bar, _, _, cx| {
+                bar.cancel(cx);
+            }));
+        let children = [area.into_any_element(), cancel.into_any_element()];
+        Some(self.strip.as_mut()?.render(over_video, children, window, cx))
     }
 }
 
@@ -288,9 +483,10 @@ impl Render for SeekBar {
         if self.hover.is_some() && self.dragged.is_none() && !Self::pointer_on_bar(window) {
             self.hover = None;
         }
-        self.card.animate_to(if self.hover.is_some() { 1. } else { 0. }, theme::FADE_IN);
+        let shows_card = self.hover.is_some() && self.strip().is_none();
+        self.card.animate_to(if shows_card { 1. } else { 0. }, theme::FADE_IN);
         let card = self.card.value(window, cx);
-        if card == 0. && self.hover.is_none() {
+        if card == 0. && !shows_card {
             self.replace_image(None, window);
         }
         let state = self.player.state(cx);
@@ -298,6 +494,7 @@ impl Render for SeekBar {
         let end = state.length().filter(|_| state.ended);
         let time = self.dragged.or(end).unwrap_or(state.time);
         let positions = Positions::new(state, time, self.hover);
+        let over_video = state.shows_video();
         let accent = theme::accent(cx);
         let active = self.hover.is_some() || self.dragged.is_some();
         self.grow.animate_to(if active && seekable { 1. } else { 0. }, GROW);
@@ -309,6 +506,7 @@ impl Render for SeekBar {
         let area = drag_area("seek", theme::MARGIN.into(), window, cx, move |position, phase, window, cx| {
             let _ = this.update(cx, |bar, cx| bar.drag(position.x, phase, window, cx));
         });
+        let strip = self.render_strip(time, over_video, window, cx);
         let card = duration.filter(|_| card > 0.).map(|duration| self.card(card, duration, window, cx));
         div()
             .id("seek-bar")
@@ -331,6 +529,7 @@ impl Render for SeekBar {
                     .child(area)
             })
             .children(card)
+            .children(strip)
     }
 }
 

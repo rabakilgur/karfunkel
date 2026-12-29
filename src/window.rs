@@ -27,6 +27,7 @@ mod native;
 mod pulse;
 mod screens;
 mod seek_bar;
+mod strip;
 mod sync;
 mod title_bar;
 pub mod toast;
@@ -200,7 +201,7 @@ impl PlayerWindow {
 
         let pulse = Pulse::new(&player, cx);
         let mut this = Self {
-            seek_bar: cx.new(|cx| SeekBar::new(player.clone(), window, cx)),
+            seek_bar: cx.new(|cx| SeekBar::new(player.clone(), pulse.clone(), window, cx)),
             pulse,
             toast: Toast::new(player.clone(), cx),
             player,
@@ -342,7 +343,8 @@ impl Render for PlayerWindow {
         let shown = opacity > 0. || self.controls.target() > 0.;
         let duration = self.player.state(cx).length().unwrap_or(f64::INFINITY);
         let pixels = f64::from(f32::from(Self::seek_bar_width(window)) * self.scale);
-        self.player.show_time(shown.then_some(duration / pixels), cx);
+        let finest = self.seek_bar.read(cx).strip_scale().map(|scale| scale / f64::from(self.scale));
+        self.player.show_time(shown.then_some(finest.unwrap_or(duration / pixels)), cx);
 
         self.lift_subtitles(window, cx);
 

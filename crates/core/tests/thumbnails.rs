@@ -10,7 +10,7 @@ use std::{
 
 use karfunkel_core::{
     ffmpeg, mpv, paths,
-    thumbnails::{Thumbnail, Thumbnailer},
+    thumbnails::{Request, Thumbnail, Thumbnailer},
 };
 
 /// A temporary directory with the clips of one test.
@@ -58,7 +58,7 @@ fn thumbnailer() -> (Thumbnailer, Receiver<Thumbnail>) {
 fn frame(thumbnailer: &Thumbnailer, frames: &Receiver<Thumbnail>, time: f64) -> Thumbnail {
     thumbnailer.request(time);
     let frame = frames.recv_timeout(Duration::from_secs(10)).unwrap_or_else(|_| panic!("no frame at {time}"));
-    assert_eq!(frame.time, time);
+    assert_eq!(frame.request.time, time);
     assert_eq!(frame.pixels.len(), frame.width as usize * frame.height as usize * 4);
     assert!(frame.pixels.chunks(4).all(|pixel| pixel[3] == 255));
     frame
@@ -104,6 +104,33 @@ fn long_files_seek_to_keyframes() {
 }
 
 #[test]
+fn a_strip_comes_in_order() {
+    let clips = Clips::new("exact");
+    let path = clips
+        .make("long.mp4", &["-f", "lavfi", "-i", "testsrc2=s=320x180:r=10:d=40", "-pix_fmt", "yuv420p", "-g", "50"]);
+    let (thumbnailer, frames) = thumbnailer();
+    thumbnailer.set_file(Some(&path));
+    let next = || frames.recv_timeout(Duration::from_secs(10)).expect("no frame");
+    // All between two keyframes, and one at the very end.
+    let times = [7.0, 6.0, 8.0, 40.0];
+    thumbnailer.request_strip(times.map(|time| (time, true)));
+    let exact = times.map(|_| next());
+    assert_eq!(
+        exact.each_ref().map(|frame| frame.request),
+        times.map(|time| Request { time, exact: true, strip: true })
+    );
+    for (index, frame) in exact.iter().enumerate() {
+        assert!(exact[..index].iter().all(|other| other.pixels != frame.pixels), "at {}", frame.request.time);
+    }
+    // Nothing is left of a request that has been replaced, apart from the frame it was working on.
+    thumbnailer.request_strip((0..40).map(|time| (f64::from(time), true)));
+    thumbnailer.request(20.0);
+    let last = std::iter::repeat_with(next).take(2).find(|frame| !frame.request.strip).expect("the strip went on");
+    assert_eq!(last.request.time, 20.0);
+    assert!(frames.recv_timeout(Duration::from_millis(500)).is_err());
+}
+
+#[test]
 fn quick_requests_end_with_the_last_one() {
     let clips = Clips::new("quick");
     let (thumbnailer, frames) = thumbnailer();
@@ -118,11 +145,16 @@ fn quick_requests_end_with_the_last_one() {
     }
     assert!(seen.len() < 50, "{} frames", seen.len());
     let last = seen.pop().expect("no frame at all");
-    assert_eq!(last.time, 4.9);
+    assert_eq!(last.request.time, 4.9);
     // No frame is reported under a newer time.
     assert_eq!(frame(&thumbnailer, &frames, 4.9).pixels, last.pixels);
     for earlier in seen.iter().take(3) {
-        assert_eq!(frame(&thumbnailer, &frames, earlier.time).pixels, earlier.pixels, "at {}", earlier.time);
+        assert_eq!(
+            frame(&thumbnailer, &frames, earlier.request.time).pixels,
+            earlier.pixels,
+            "at {}",
+            earlier.request.time
+        );
     }
 }
 
@@ -212,7 +244,7 @@ fn a_new_file_drops_the_old_request() {
     thumbnailer.set_file(Some(&red));
     thumbnailer.request(4.0);
     let frame = frames.recv_timeout(Duration::from_secs(10)).expect("no frame");
-    assert_eq!(frame.time, 4.0);
+    assert_eq!(frame.request.time, 4.0);
     // BGRA
     assert!(frame.pixels[0] < 50 && frame.pixels[2] > 200);
 }

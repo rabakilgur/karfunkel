@@ -170,6 +170,11 @@ impl Player {
         }
     }
 
+    /// The exact position. `State::time` is only as precise as what is on screen.
+    pub fn time(&self) -> f64 {
+        f64::from_bits(self.link.time.load(Ordering::Relaxed))
+    }
+
     /// Jumps to a time in seconds: to the exact frame, or faster to a keyframe nearby.
     pub fn seek(&self, time: f64, exact: bool) {
         let mode = if exact { "absolute+exact" } else { "absolute+keyframes" };
@@ -181,7 +186,7 @@ impl Player {
         let step = seconds_per_pixel.map_or(HIDDEN, |step| step.max(f64::MIN_POSITIVE));
         let before = f64::from_bits(self.link.seconds_per_pixel.swap(step.to_bits(), Ordering::Relaxed));
         if before == HIDDEN && step != HIDDEN {
-            let time = f64::from_bits(self.link.time.load(Ordering::Relaxed));
+            let time = self.time();
             let buffered = f64::from_bits(self.link.buffered.load(Ordering::Relaxed));
             self.state.update(cx, |state, _| (state.time, state.buffered) = (time, Some(buffered)));
         }

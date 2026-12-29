@@ -115,6 +115,9 @@ impl PlayerWindow {
             }
             return;
         }
+        if key == "escape" && self.seek_bar.update(cx, |bar, cx| bar.cancel(cx)) {
+            return;
+        }
         let binding = self.player.state(cx).binding(&name);
         let opens_menu = binding.is_some_and(|command| command.contains("context-menu"));
         let pauses = binding == Some("cycle pause");

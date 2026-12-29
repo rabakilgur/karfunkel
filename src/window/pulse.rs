@@ -27,6 +27,8 @@ pub struct Pulse {
     /// Whether the key for the next frame is held, and whether its frames still play. That can go on for longer than `SETTLE`.
     step_held: bool,
     stepping: bool,
+    /// Whether changes show no icon until playback goes on.
+    pub quiet: bool,
     /// Every pulse needs an id of its own to start from the beginning.
     count: usize,
     wait: Option<Task<()>>,
@@ -42,6 +44,7 @@ impl Pulse {
                 expected: false,
                 step_held: false,
                 stepping: false,
+                quiet: false,
                 count: 0,
                 wait: None,
             }
@@ -70,7 +73,7 @@ impl Pulse {
         let paused = state.paused;
         // Another file starts playing by itself.
         if !state.started || state.idle {
-            (self.paused, self.shown, self.wait) = (paused, paused, None);
+            (self.paused, self.shown, self.wait, self.quiet) = (paused, paused, None, false);
         }
         if paused == self.paused {
             return;
@@ -87,7 +90,8 @@ impl Pulse {
             }
             let _ = pulse.update(cx, |pulse, cx| {
                 if std::mem::replace(&mut pulse.shown, paused) != paused {
-                    pulse.count += 1;
+                    pulse.count += usize::from(!pulse.quiet);
+                    pulse.quiet &= paused;
                     cx.notify();
                 }
             });

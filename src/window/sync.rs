@@ -3,7 +3,7 @@
 use gpui::{App, Context, Pixels, Window, WindowBounds};
 use windows::Win32::UI::WindowsAndMessaging::{SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE};
 
-use super::{PlayerWindow, native};
+use super::{PlayerWindow, native, strip::HEIGHT};
 use crate::{
     menus::{share, transcode},
     player::state::{State, TrackKind},
@@ -77,7 +77,8 @@ impl PlayerWindow {
 
     /// Keeps the subtitles above the controls while those are visible.
     pub(super) fn lift_subtitles(&mut self, window: &Window, cx: &App) {
-        let covered = theme::CONTROL_ROW + theme::SEEK_BAR;
+        let strip = self.seek_bar.read(cx).strip_scale().map_or(Pixels::ZERO, |_| HEIGHT);
+        let covered = theme::CONTROL_ROW + theme::SEEK_BAR + strip;
         // mpv counts as if the window were 720 pixels high.
         let shown = self.controls.target() > 0. && !self.sheet.read(cx).is_open();
         let lift = if shown { covered / window.viewport_size().height * 720. } else { 0. };

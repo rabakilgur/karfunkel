@@ -8,6 +8,7 @@ A small video player for Windows 11, built on [mpv](https://mpv.io). It plays wh
 
 - Plays practically every video and audio format
 - Controls that get out of the way, with thumbnails and chapter marks on the seek bar
+- Precise seeking: pull up while you drag along the seek bar to open a strip of frames, which moves in small steps. Playing, Esc or the X closes it, and the last two go back to where you were
 - Subtitle, audio and picture settings without editing config files
 - Optional upscaling with Anime4K, FSRCNNX, RAVU, KrigBilateral and adaptive sharpening
 - Converting a file to another container, codec or resolution
