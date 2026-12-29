@@ -384,11 +384,12 @@ fn convert(
     if guard.cancelled {
         return Err(String::new());
     }
-    // Renaming would replace a file that appeared in the meantime.
-    if options.output.exists() {
-        return Err(write_error(&options.output, &io::ErrorKind::AlreadyExists.into()));
-    }
-    fs::rename(partial, &options.output).map_err(|error| write_error(&options.output, &error))?;
+    // Renaming would replace a file that appeared in the meantime, so an empty one takes the name first.
+    fs::File::create_new(&options.output).map_err(|error| write_error(&options.output, &error))?;
+    fs::rename(partial, &options.output).map_err(|error| {
+        let _ = fs::remove_file(&options.output);
+        write_error(&options.output, &error)
+    })?;
     drop(guard);
     on_progress(Progress::Running { fraction: 1.0, speed });
     Ok(())

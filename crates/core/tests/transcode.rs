@@ -381,6 +381,29 @@ fn cancelling_and_dropping_leave_nothing() {
 }
 
 #[test]
+fn what_appears_during_the_conversion_is_kept() {
+    let directory = Directory::new("appears");
+    let input = directory.make("clip.mkv", "-f lavfi -i testsrc2=s=640x360:d=60 -c:v libx264 -preset ultrafast");
+    let (file, link) = (directory.path("file.mp4"), directory.path("link.mp4"));
+    for output in [&file, &link] {
+        let (_job, receiver) = start(options(&input, output.clone(), Container::Mp4), 60.0);
+        assert!(matches!(receiver.recv_timeout(Duration::from_secs(30)), Ok(Progress::Running { .. })));
+        if output == &file {
+            fs::write(output, "keep me").unwrap();
+        } else if std::os::windows::fs::symlink_file(directory.path("missing.mp4"), output).is_err() {
+            eprintln!("skipped: Windows only allows links in developer mode");
+            break;
+        }
+        let reports = reports(&receiver);
+        let Some(Progress::Failed(message)) = reports.last() else { panic!("{output:?}: {reports:?}") };
+        assert!(message.contains("exists already"), "{message}");
+    }
+    assert_eq!(fs::read(&file).unwrap(), b"keep me");
+    assert!(link.is_symlink() || !link.exists());
+    assert!(!directory.entries().iter().any(|name| name.ends_with(".part")));
+}
+
+#[test]
 fn refuses_without_touching_anything() {
     let directory = Directory::new("refuse");
     let clip = directory.clip();
