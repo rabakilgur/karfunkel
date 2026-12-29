@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnimationExt as _, App, ClickEvent, ElementId, Hsla, Role, SharedString, SpringAnimation, Toggled, Window, div,
-    prelude::*, px,
+    prelude::*, px, transparent_black,
 };
 
 use super::icon;
@@ -53,8 +53,10 @@ pub fn segments<T: Copy + PartialEq + 'static>(
                 .focusable()
                 .tab_stop(true)
                 .h(px(26.))
-                .px(px(8.))
+                .px(px(7.))
                 .rounded(px(4.))
+                .border_1()
+                .border_color(transparent_black())
                 .flex()
                 .items_center()
                 .justify_center()
@@ -62,7 +64,7 @@ pub fn segments<T: Copy + PartialEq + 'static>(
                 .text_size(px(13.))
                 .map(|segment| if selected { segment.bg(theme::track()) } else { segment.text_color(theme::muted()) })
                 .hover(|style| style.text_color(theme::text()))
-                .focus_visible(|style| style.bg(theme::hover()))
+                .focus_visible(|style| style.border_color(theme::text()))
                 .on_click(move |_, window, cx| on_select(choice, window, cx))
                 .child(label)
         }),

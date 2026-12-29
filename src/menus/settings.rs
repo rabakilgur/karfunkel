@@ -79,7 +79,8 @@ impl Render for SettingsPanel {
                         .child(div().absolute().left_0().top(px(10.)).w(px(3.)).h(px(16.)).rounded_full().bg(accent))
                 })
                 .hover(|style| style.bg(theme::hover()))
-                .focus_visible(|style| style.bg(theme::hover()))
+                // Brighter than the selected one, which may have the focus itself.
+                .focus_visible(|style| style.bg(theme::track()))
                 .on_click(cx.listener(move |panel, _, _, cx| {
                     (panel.category, panel.choosing) = (category, None);
                     panel.scroll.set_offset(Default::default());

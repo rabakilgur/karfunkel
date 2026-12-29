@@ -177,9 +177,13 @@ impl Convert {
                         .aria_label("Use the graphics card")
                         .aria_toggled(Toggled::from(choices.hardware && hardware))
                         .when(hardware, |row| {
-                            row.focusable().tab_stop(true).on_click(cx.listener(|this, _, _, cx| {
-                                this.choose(|choices| choices.hardware = !choices.hardware, cx);
-                            }))
+                            row.focusable()
+                                .tab_stop(true)
+                                .rounded(px(4.))
+                                .focus_visible(|style| style.bg(theme::hover()))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.choose(|choices| choices.hardware = !choices.hardware, cx);
+                                }))
                         }),
                 )
             })
