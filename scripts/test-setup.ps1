@@ -14,6 +14,12 @@ function Invoke-Silently($program, $more) {
     $process = Start-Process $program (@('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') + $more) -Wait -PassThru
     if ($process.ExitCode) { throw "$program ended with $($process.ExitCode)" }
 }
+# With a mutex that the program holds meanwhile.
+function Assert-Refused($what, $program, $mutex) {
+    $held = [Threading.Mutex]::new($false, "Local\Karfunkel is $mutex")
+    try { Invoke-Silently $program; $refused = $false } catch { $refused = $true } finally { $held.Dispose() }
+    Assert $what $refused
+}
 
 # Not the default folder, which an update has to remember.
 $folder = Join-Path ([IO.Path]::GetTempPath()) 'Karfunkel test ü'
@@ -28,11 +34,13 @@ Assert 'start menu' (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Progra
 
 Set-Content "$folder\shaders\old.glsl" 'from an older version'
 Set-Content $program 'an older version'
+Assert-Refused 'no update during a conversion' $setup 'converting'
 Invoke-Silently $setup
 Assert 'an update goes to the same folder' ((Get-Item $program).Length -gt 1MB)
 Assert 'and clears old files' (-not (Test-Path "$folder\shaders\old.glsl"))
 
 $settings = New-Item -ItemType File -Force "$env:APPDATA\Karfunkel\settings.json"
+Assert-Refused 'no uninstalling while it runs' "$folder\unins000.exe" 'running'
 Invoke-Silently "$folder\unins000.exe"
 # The uninstaller removes itself a moment after it has ended.
 for ($i = 0; $i -lt 50 -and (Test-Path $folder); $i++) { Start-Sleep -Milliseconds 200 }

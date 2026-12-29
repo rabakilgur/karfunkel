@@ -34,9 +34,9 @@ ffmpeg writes to a temporary file beside the target and renames it at the end, s
 
 ## Updates
 
-Opening the settings asks GitHub for `karfunkel-update.txt` of the latest release: its version, the size and hash of its setup, and a signature. The private key is on the maintainer's computer only, so nobody who takes over the GitHub account can send out an update. The app downloads the setup, compares it with the signed hash, closes, and starts the setup, which shows its progress and starts the new version.
+Opening the settings asks GitHub for `karfunkel-update.txt` of the latest release: its version, the size and hash of its setup, and a signature. The private key is on the maintainer's computer only, and it only signs a setup that GitHub attests to have built from the maintainer's own commit, so taking over the GitHub account is not enough to send out an update. The app downloads the setup, compares it with the signed hash, closes, and starts the setup, which shows its progress and starts the new version.
 
-For a release, push the tag `v<version>`, wait for the draft, run `scripts/sign-update.ps1 -Version <version>` and publish the draft.
+For a release, push the tag `v<version>`, wait for the draft, run `scripts/sign-update.ps1 -Version <version>` and publish the draft. Everything else, such as `runtime-<number>`, has to be a prerelease: the app looks for updates in the latest release.
 
 ## Settings
 

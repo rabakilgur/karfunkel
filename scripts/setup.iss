@@ -45,7 +45,9 @@ Type: filesandordirs; Name: "{app}\shaders"
 Type: filesandordirs; Name: "{app}\licenses"
 
 [Files]
-Source: "{#Stage}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
+Source: "{#Stage}\*"; Excludes: "\karfunkel.exe"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
+; Last, so that an update that fails halfway still counts as the old version and can be repeated.
+Source: "{#Stage}\karfunkel.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#Name}"; Filename: "{app}\karfunkel.exe"
@@ -81,9 +83,22 @@ var
   Update: Boolean;
 
 function InitializeSetup: Boolean;
+var
+  Folder: String;
 begin
-  Update := RegKeyExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#Name}_is1');
+  Update := RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#Name}_is1', 'Inno Setup: App Path', Folder)
+    and FileExists(AddBackslash(Folder) + 'unins000.exe');
+  // Named by the program, as is the one below.
+  Result := not CheckForMutexes('Local\Karfunkel is converting');
+  if not Result then
+    SuppressibleMsgBox('{#Name} is still converting a file. Run this setup again when it is done.', mbError, MB_OK, IDOK);
+end;
+
+function InitializeUninstall: Boolean;
+begin
   Result := True;
+  while Result and CheckForMutexes('Local\Karfunkel is running') do
+    Result := SuppressibleMsgBox('Close all windows of {#Name} first.', mbError, MB_RETRYCANCEL, IDCANCEL) = IDRETRY;
 end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;

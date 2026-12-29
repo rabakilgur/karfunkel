@@ -7,6 +7,10 @@ use karfunkel_core::{
     transcode,
     update::{self, RELEASES, Update},
 };
+use windows::{
+    Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW},
+    core::{HSTRING, w},
+};
 
 use crate::{player::Player, widgets::push_button};
 
@@ -47,9 +51,12 @@ pub fn init(cx: &mut App) {
 pub fn finish() {
     let Some(setup) = SETUP.get() else { return };
     // Only its progress shows. It starts the new version itself.
-    let args = ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART"];
+    let args = ["/SILENT", "/NORESTART"];
     if let Err(error) = Command::new(setup).args(args).current_dir(std::env::temp_dir()).spawn() {
         log::error!("{}: {error}", setup.display());
+        let text = HSTRING::from(format!("The update could not start: {error}\n\n{RELEASES} has the setup."));
+        // SAFETY: both texts outlive the call, and there is no window left to belong to.
+        unsafe { MessageBoxW(None, &text, w!("Karfunkel"), MB_ICONERROR) };
     }
 }
 

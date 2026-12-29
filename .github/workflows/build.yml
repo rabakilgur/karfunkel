@@ -16,13 +16,15 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
-      # No restore-keys: the script keeps files that exist, so a partial match would ship old binaries.
+      # Releases are built without caches, which anybody who gets into the account could fill. No restore-keys: the script keeps files that exist, so a partial match would ship old binaries.
       - uses: actions/cache@v6
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         with:
           path: runtime
           key: runtime-${{ hashFiles('scripts/fetch-runtime.ps1') }}
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
       - run: ./scripts/fetch-runtime.ps1
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -39,9 +41,27 @@ jobs:
             dist/*-setup.exe
           if-no-files-found: error
 
+  # Proves which commit the setup was built from. scripts/sign-update.ps1 asks for it.
+  attest:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: karfunkel-windows-x64
+      - uses: actions/attest@v4
+        with:
+          subject-path: |
+            *.zip
+            *-setup.exe
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, attest]
     runs-on: ubuntu-latest
     permissions:
       contents: write
