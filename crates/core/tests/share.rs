@@ -3,7 +3,7 @@
 use std::{
     collections::HashMap,
     env, fs,
-    io::{Read, Write},
+    io::{ErrorKind, Read, Write},
     net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::Command,
@@ -269,6 +269,28 @@ fn broken_requests_end_the_connection() {
         assert!(matches!(client.0.read(&mut [0; 100]), Ok(0) | Err(_)));
     }
     page(&share);
+}
+
+#[test]
+fn connections_end_while_ffmpeg_is_running() {
+    let directory = Directory::new("inherited");
+    let path = directory.file("clip.mp4", &noise(30_000_000));
+    let share = Share::start_at(media(&path, 10.0), LOCAL).unwrap();
+    let url = file_url(&share);
+    let mut client = Client::new(&share);
+    client.send("GET", &url, "");
+    assert_eq!(client.receive_head().0, 200);
+    // A process that starts now inherits the connection.
+    let mut command = ffmpeg::command();
+    let mut process =
+        ffmpeg::spawn(command.args(["-v", "error", "-re", "-f", "lavfi", "-i", "nullsrc", "-f", "null", "-"])).unwrap();
+    // The server cannot keep its promise of the length any more.
+    fs::File::options().write(true).open(&path).unwrap().set_len(0).unwrap();
+    client.0.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let end = client.0.read_to_end(&mut Vec::new());
+    process.kill().unwrap();
+    process.wait().unwrap();
+    assert!(end.as_ref().map_or_else(|error| error.kind() == ErrorKind::ConnectionReset, |_| true), "{end:?}");
 }
 
 #[test]

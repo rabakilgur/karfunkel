@@ -87,6 +87,8 @@ impl Server {
             let server = self.clone();
             let thread = thread::Builder::new().spawn(move || {
                 let _ = server.serve(&stream);
+                // Closing alone does not end the connection: an ffmpeg started in the meantime has inherited the socket.
+                let _ = stream.shutdown(Shutdown::Both);
                 lock(&server.connections).remove(&id);
             });
             if thread.is_err() {
@@ -107,7 +109,7 @@ impl Server {
                 break;
             }
         }
-        stream.shutdown(Shutdown::Both)
+        Ok(())
     }
 }
 
