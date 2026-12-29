@@ -156,9 +156,8 @@ impl Player {
 
     /// Plays files or URLs in place of the current ones.
     pub fn open(&self, files: Vec<String>, cx: &App) {
-        let (link, folder) = (self.link.clone(), settings::get(cx).play_folder);
-        // Looking at the files may take minutes when a network drive is gone.
-        cx.background_executor().spawn(async move { link.open(files, folder) }).detach();
+        let (link, folder, number) = (self.link.clone(), settings::get(cx).play_folder, self.link.next_opening());
+        cx.background_executor().spawn(async move { link.open(files, folder, number) }).detach();
     }
 
     /// Starts, pauses, or plays again from the beginning after the end.
@@ -209,8 +208,8 @@ pub struct Link {
     time: AtomicU64,
     buffered: AtomicU64,
     seconds_per_pixel: AtomicU64,
-    /// Held while files are opened, so that the last ones opened win.
-    opening: Mutex<()>,
+    /// Counts how often files were opened.
+    openings: AtomicU64,
     /// The one local file the user opened, until it plays or fails.
     opened: Mutex<Option<String>>,
     opens_files: bool,
@@ -258,30 +257,34 @@ impl Update {
 /// Starts mpv on a thread of its own and plays `files` as soon as it is ready.
 pub fn start(files: Vec<String>, settings: Settings) -> Arc<Link> {
     let (sender, updates) = async_channel::unbounded();
-    let link = Arc::new(Link {
-        connection: Mutex::new(Connection::Waiting(Vec::new())),
-        updates,
-        time: AtomicU64::new(0),
-        buffered: AtomicU64::new(0),
-        seconds_per_pixel: AtomicU64::new(HIDDEN.to_bits()),
-        opening: Mutex::new(()),
-        opened: Mutex::new(None),
-        opens_files: !files.is_empty(),
-        watches_devices: Once::new(),
-    });
-    let shared = link.clone();
-    let play = move || {
-        // Looking at the files may take a while on a network drive, so not even that happens on the main thread.
-        if shared.opens_files {
-            shared.open(files, settings.play_folder);
-        }
-        run(&shared, &settings, &sender);
+    let link = Arc::new(Link::new(updates, !files.is_empty()));
+    let spawn = |name: &str, work: Box<dyn FnOnce() + Send>| {
+        thread::Builder::new().name(name.into()).spawn(work).expect("Windows can start a thread");
     };
-    thread::Builder::new().name("mpv".into()).spawn(play).expect("Windows can start a thread");
+    let (shared, folder) = (link.clone(), settings.play_folder);
+    spawn("mpv", Box::new(move || run(&shared, &settings, &sender)));
+    if link.opens_files {
+        let (shared, number) = (link.clone(), link.next_opening());
+        spawn("open", Box::new(move || shared.open(files, folder, number)));
+    }
     link
 }
 
 impl Link {
+    fn new(updates: Receiver<Update>, opens_files: bool) -> Self {
+        Self {
+            connection: Mutex::new(Connection::Waiting(Vec::new())),
+            updates,
+            time: AtomicU64::new(0),
+            buffered: AtomicU64::new(0),
+            seconds_per_pixel: AtomicU64::new(HIDDEN.to_bits()),
+            openings: AtomicU64::new(0),
+            opened: Mutex::new(None),
+            opens_files,
+            watches_devices: Once::new(),
+        }
+    }
+
     fn connection(&self) -> MutexGuard<'_, Connection> {
         self.connection.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -298,8 +301,13 @@ impl Link {
         }
     }
 
-    fn open(&self, files: Vec<String>, folder: bool) {
-        let _guard = self.opening.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    /// The number for `open`. Whoever gets the last one wins.
+    fn next_opening(&self) -> u64 {
+        self.openings.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Looking at the files may take minutes when a network drive is gone, so this never runs on the main thread, nor does anything wait for it.
+    fn open(&self, files: Vec<String>, folder: bool, number: u64) {
         let files: Vec<_> = files.into_iter().map(absolute).collect();
         let single = match &files[..] {
             [file] if !is_url(file) => Some(file.clone()),
@@ -307,7 +315,12 @@ impl Link {
         };
         // A single file brings the rest of its folder along for the next button, but not the folders in there.
         let siblings = folder && single.as_deref().is_some_and(has_siblings);
-        *self.opened() = single;
+        // Held to the end, so that the requests of two openings never mix.
+        let mut opened = self.opened();
+        if number != self.openings.load(Ordering::Relaxed) {
+            return;
+        }
+        *opened = single;
         self.send(Request::Set("autocreate-playlist".into(), if siblings { "same" } else { "no" }.into()));
         self.send(Request::Set("directory-mode".into(), if siblings { "ignore" } else { "auto" }.into()));
         self.send(Request::Set("pause".into(), false.into()));
@@ -595,6 +608,21 @@ mod tests {
         assert_eq!(why("loading failed", "Failed to open it."), "Failed to open it.");
         assert_eq!(why("loading failed", ""), "loading failed");
         assert_eq!(why("unrecognized file format", "Something else"), "unrecognized file format");
+    }
+
+    #[test]
+    fn the_last_files_opened_win() {
+        let link = Link::new(async_channel::unbounded().1, false);
+        let (slow, quick) = (link.next_opening(), link.next_opening());
+        link.open(vec![r"C:\b.mkv".into()], false, quick);
+        link.open(vec![r"C:\a.mkv".into()], false, slow);
+        let Connection::Waiting(requests) = &*link.connection() else { unreachable!() };
+        let commands: Vec<_> = requests
+            .iter()
+            .filter_map(|request| if let Request::Command(args) = request { Some(args) } else { None })
+            .collect();
+        assert_eq!(commands, [&["loadfile", r"C:\b.mkv", "replace"]]);
+        assert_eq!(link.opened().as_deref(), Some(r"C:\b.mkv"));
     }
 
     #[test]

@@ -118,7 +118,10 @@ impl PlayerWindow {
         let binding = self.player.state(cx).binding(&name);
         let opens_menu = binding.is_some_and(|command| command.contains("context-menu"));
         match key {
-            _ if opens_menu => return self.open_menu(Anchor::Button { right: place(GEAR) }, menus::main, window, cx),
+            _ if opens_menu => {
+                let right = place(if self.player.state(cx).idle { 0 } else { GEAR });
+                return self.open_menu(Anchor::Button { right }, menus::main, window, cx);
+            }
             "tab" if binding.is_none() => {
                 if event.keystroke.modifiers.shift {
                     window.focus_prev(cx)
