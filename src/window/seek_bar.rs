@@ -1,6 +1,6 @@
 //! The seek bar and the card with the thumbnail above it.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use gpui::{
     Anchor, App, Bounds, Context, FontWeight, Hsla, MouseMoveEvent, Pixels, Render, RenderImage, Role, Window,
@@ -22,6 +22,8 @@ use crate::{
 const THUMBNAIL: (f32, f32) = (176., 132.);
 const THUMB: f32 = 13.;
 const GAP: f32 = 2.;
+/// How fast the thumb grows.
+const GROW: Duration = Duration::from_millis(80);
 
 pub struct SeekBar {
     player: Player,
@@ -30,6 +32,9 @@ pub struct SeekBar {
     /// The time under the thumb while it is dragged.
     dragged: Option<f64>,
     grow: Fade,
+    /// The card stays at the last position while it fades out.
+    card: Fade,
+    card_at: f32,
     /// Made with the first hover, when libmpv is certainly loaded.
     thumbnailer: Option<Thumbnailer>,
     thumbnails: async_channel::Sender<Thumbnail>,
@@ -57,7 +62,10 @@ impl SeekBar {
                 }
                 // A drag ends with its file, or it would run on through the whole folder.
                 bar.dragged = None;
-                bar.leave(window, cx);
+                bar.hover = None;
+                bar.card = Fade::new(0.);
+                bar.replace_image(None, window);
+                cx.notify();
             }
         })
         .detach();
@@ -66,6 +74,8 @@ impl SeekBar {
             hover: None,
             dragged: None,
             grow: Fade::new(0.),
+            card: Fade::new(0.),
+            card_at: 0.,
             thumbnailer: None,
             thumbnails,
             path: None,
@@ -102,6 +112,7 @@ impl SeekBar {
             return;
         }
         self.hover = Some(position);
+        self.card_at = position;
         let state = self.player.state(cx);
         let video = state.track(TrackKind::Video).is_some_and(|track| !track.still);
         if let (Some(duration), true) = (state.length(), video) {
@@ -116,12 +127,6 @@ impl SeekBar {
             });
             thumbnailer.request(f64::from(position) * duration);
         }
-        cx.notify();
-    }
-
-    fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.hover = None;
-        self.replace_image(None, window);
         cx.notify();
     }
 
@@ -155,9 +160,9 @@ impl SeekBar {
     }
 
     /// The card that follows the pointer.
-    fn card(&self, position: f32, duration: f64, window: &Window, cx: &App) -> impl IntoElement + use<> {
+    fn card(&self, opacity: f32, duration: f64, window: &Window, cx: &App) -> impl IntoElement + use<> {
         let state = self.player.state(cx);
-        let time = f64::from(position) * duration;
+        let time = f64::from(self.card_at) * duration;
         let chapter = state.chapter_at(time).and_then(|chapter| chapter.title.clone());
         // All widths are known, so that the card can stop at the window's edges.
         let mut width = if chapter.is_some() { THUMBNAIL.0 } else { 56. };
@@ -169,11 +174,11 @@ impl SeekBar {
         // With the border.
         let width = px(width + 2.);
         let bar = window.viewport_size();
-        let left = theme::MARGIN + (bar.width - theme::MARGIN * 2.) * position - width / 2.;
+        let left = theme::MARGIN + (bar.width - theme::MARGIN * 2.) * self.card_at - width / 2.;
         let left = left.min(bar.width - width - px(8.)).max(px(8.));
         let y = bar.height - theme::CONTROL_ROW - theme::SEEK_BAR - px(4.);
         anchored().anchor(Anchor::BottomLeft).position(point(left, y)).child(
-            panel(6., 1., state.shows_video())
+            panel(6., opacity, state.shows_video())
                 .w(width)
                 .flex()
                 .flex_col()
@@ -240,8 +245,9 @@ impl Positions {
         segments
     }
 
-    fn paint(&self, bounds: Bounds<Pixels>, grow: f32, accent: Hsla, thumb: bool, window: &mut Window) {
-        let height = px(3. + 2. * grow);
+    fn paint(&self, bounds: Bounds<Pixels>, active: bool, thumb: f32, accent: Hsla, window: &mut Window) {
+        // In one step, as boxes only grow by whole pixels: first at one edge, then at the other.
+        let height = px(if active { 5. } else { 3. });
         let width = f32::from(bounds.size.width);
         let top = bounds.center().y - height / 2.;
         let layers = [
@@ -261,8 +267,8 @@ impl Positions {
                 }
             }
         }
-        if thumb && grow > 0. {
-            let diameter = px(THUMB * grow);
+        if thumb > 0. {
+            let diameter = px(THUMB * thumb);
             let center = point(bounds.left() + px(self.played * width), bounds.center().y);
             window.paint_quad(
                 fill(Bounds::centered_at(center, size(diameter, diameter)), accent).corner_radii(diameter / 2.),
@@ -280,7 +286,12 @@ impl Render for SeekBar {
         }
         // Not every way to leave the bar has an event.
         if self.hover.is_some() && self.dragged.is_none() && !Self::pointer_on_bar(window) {
-            self.leave(window, cx);
+            self.hover = None;
+        }
+        self.card.animate_to(if self.hover.is_some() { 1. } else { 0. }, theme::FADE_IN);
+        let card = self.card.value(window, cx);
+        if card == 0. && self.hover.is_none() {
+            self.replace_image(None, window);
         }
         let state = self.player.state(cx);
         // The last frame starts a little before the end.
@@ -288,16 +299,17 @@ impl Render for SeekBar {
         let time = self.dragged.or(end).unwrap_or(state.time);
         let positions = Positions::new(state, time, self.hover);
         let accent = theme::accent(cx);
-        self.grow.animate_to(if self.hover.is_some() || self.dragged.is_some() { 1. } else { 0. }, theme::FADE_IN);
-        let grow = self.grow.value(window, cx);
+        let active = self.hover.is_some() || self.dragged.is_some();
+        self.grow.animate_to(if active && seekable { 1. } else { 0. }, GROW);
+        let thumb = self.grow.value(window, cx);
 
         let bar =
-            canvas(|_, _, _| {}, move |bounds, (), window, _| positions.paint(bounds, grow, accent, seekable, window));
+            canvas(|_, _, _| {}, move |bounds, (), window, _| positions.paint(bounds, active, thumb, accent, window));
         let this = cx.entity().downgrade();
         let area = drag_area("seek", theme::MARGIN.into(), window, cx, move |position, phase, window, cx| {
             let _ = this.update(cx, |bar, cx| bar.drag(position.x, phase, window, cx));
         });
-        let card = self.hover.zip(duration).map(|(position, duration)| self.card(position, duration, window, cx));
+        let card = duration.filter(|_| card > 0.).map(|duration| self.card(card, duration, window, cx));
         div()
             .id("seek-bar")
             .role(Role::Slider)
