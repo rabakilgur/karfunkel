@@ -180,8 +180,8 @@ impl PlayerWindow {
 
     /// Shows the icon for a key or mouse button that jumps back or forwards.
     fn show_jump(&self, name: &str, held: bool, cx: &mut Context<Self>) {
-        if let Some(forwards) = self.player.state(cx).jumps_forwards(name) {
-            self.jump.update(cx, |jump, cx| jump.show(forwards, held, cx));
+        if let Some((forwards, label)) = self.player.state(cx).jump(name) {
+            self.jump.update(cx, |jump, cx| jump.show(forwards, label, held, cx));
         }
     }
 

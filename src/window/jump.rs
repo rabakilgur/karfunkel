@@ -2,17 +2,21 @@
 
 use std::time::{Duration, Instant};
 
-use gpui::{Context, Render, Window, canvas, point, prelude::*, px};
+use gpui::{Context, Render, SharedString, TextAlign, Window, canvas, point, prelude::*, px, white};
 
 use super::pulse::{APPEARED, DURATION, FADES, RADIUS, flash};
 use crate::widgets::arrows;
 
 /// How far the arrows move while they appear.
 const SLIDE: f32 = 0.35;
+/// How far the arrows move up for the label, as a part of `RADIUS`.
+const RAISED: f32 = 0.22;
 
 #[derive(Default)]
 pub struct Jump {
     forwards: bool,
+    /// How far the jump goes, below the arrows.
+    label: SharedString,
     /// When the icon started to appear. `None` while there is none.
     start: Option<Instant>,
     /// Whether the key is still down. The icon stays for as long.
@@ -21,14 +25,14 @@ pub struct Jump {
 
 impl Jump {
     /// Shows the icon until its time is over, and with `held` at least until `release`.
-    pub fn show(&mut self, forwards: bool, held: bool, cx: &mut Context<Self>) {
+    pub fn show(&mut self, forwards: bool, label: String, held: bool, cx: &mut Context<Self>) {
         if cx.reduce_motion() {
             return;
         }
         // Pressed again, the icon grows anew without disappearing first.
         let progress = self.progress().filter(|_| forwards == self.forwards);
         let opacity = progress.map_or(0., |progress| ((1. - progress) / (1. - FADES)).min(1.));
-        *self = Self { forwards, start: started(APPEARED * opacity), held };
+        *self = Self { forwards, label: label.into(), start: started(APPEARED * opacity), held };
         cx.notify();
     }
 
@@ -60,14 +64,25 @@ impl Render for Jump {
         } else if !self.held {
             self.start = None;
         }
-        let (forwards, progress) = (self.forwards, progress.min(limit));
+        let (forwards, label, progress) = (self.forwards, self.label.clone(), progress.min(limit));
         canvas(
             |_, _, _| {},
-            move |bounds, (), window, _| {
+            move |bounds, (), window, cx| {
                 let inset = (bounds.size.width * 0.15).max(px(RADIUS + 20.));
                 let x = if forwards { bounds.right() - inset } else { bounds.left() + inset };
                 let shift = -SLIDE * (1. - progress).powi(3);
-                flash(point(x, bounds.center().y), progress, |place| arrows(forwards, shift, place), window);
+                let center = point(x, bounds.center().y);
+                let raised = if label.is_empty() { 0. } else { RAISED };
+                let opacity =
+                    flash(center, progress, |place| arrows(forwards, shift, |x, y| place(x, y - raised)), window);
+
+                let mut run = window.text_style().to_run(label.len());
+                run.color = white().opacity(opacity);
+                let line = window.text_system().shape_line(label, px(14.), &[run], None);
+                let start = center + point(line.width() / -2., px(RADIUS * 0.2));
+                if let Err(error) = line.paint(start, px(20.), TextAlign::Left, None, window, cx) {
+                    log::warn!("jump: {error:#}");
+                }
             },
         )
         .absolute()

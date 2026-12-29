@@ -293,22 +293,24 @@ impl State {
         self.ended && self.binding(key) == Some("cycle pause")
     }
 
-    /// Whether a key jumps forwards or back within the file, or `None` if it does something else.
-    pub fn jumps_forwards(&self, key: &str) -> Option<bool> {
+    /// Whether a key jumps forwards within the file or back, and how far, or `None` if it does something else. How far is empty for chapters and subtitles.
+    pub fn jump(&self, key: &str) -> Option<(bool, String)> {
         self.binding(key)?.split(';').find_map(|command| {
             let words: Vec<_> = command.split_whitespace().collect();
             // Words such as `no-osd` may come first.
             let start = words.iter().position(|word| ["seek", "sub-seek", "add"].contains(word))?;
-            let (possible, amount) = match &words[start..] {
+            let (possible, amount, unit) = match &words[start..] {
                 ["seek", amount, flags @ ..] => {
-                    (self.seekable && !flags.iter().any(|flag| flag.contains("absolute")), amount)
+                    let has = |word| flags.iter().any(|flag| flag.contains(word));
+                    (self.seekable && !has("absolute"), amount, if has("percent") { "%" } else { "s" })
                 }
-                ["sub-seek", amount, ..] => (self.track(TrackKind::Subtitles).is_some(), amount),
-                ["add", "chapter", amount, ..] => (!self.chapters.is_empty(), amount),
+                ["sub-seek", amount, ..] => (self.track(TrackKind::Subtitles).is_some(), amount, ""),
+                ["add", "chapter", amount, ..] => (!self.chapters.is_empty(), amount, ""),
                 _ => return None,
             };
             let amount = amount.parse::<f64>().ok().filter(|amount| possible && *amount != 0.)?;
-            Some(amount > 0.)
+            let label = if unit.is_empty() { String::new() } else { format!("{amount:+}{unit}").replace('-', "−") };
+            Some((amount > 0., label))
         })
     }
 
@@ -585,11 +587,11 @@ mod tests {
     }
 
     #[test]
-    fn jumps_have_a_direction() {
+    fn jumps_have_a_direction_and_a_length() {
         let jump = |command: &str, state: &mut State| {
             let binding = map(&[("key", "x".into()), ("cmd", command.into()), ("priority", 1_i64.into())]);
             state.apply("input-bindings", Node::Array(vec![binding]));
-            state.jumps_forwards("x")
+            state.jump("x")
         };
         let mut state = State::default();
         for command in ["seek 5", "add chapter 1", "sub-seek 1"] {
@@ -597,18 +599,19 @@ mod tests {
         }
         state.seekable = true;
         state.chapters = vec![Chapter { time: 0., title: None }];
-        for (command, forwards) in [
-            ("seek 5", Some(true)),
-            ("no-osd seek  -1 exact", Some(false)),
-            ("show-text hi; seek -10 relative-percent", Some(false)),
-            ("add chapter -1", Some(false)),
+        for (command, expected) in [
+            ("seek 5", Some((true, "+5s"))),
+            ("no-osd seek  -1.50 exact", Some((false, "−1.5s"))),
+            ("show-text hi; seek -10 relative-percent", Some((false, "−10%"))),
+            ("add chapter -1", Some((false, ""))),
             ("seek 0 absolute", None),
             ("seek 50 absolute-percent+exact", None),
             ("seek", None),
             ("add volume 2", None),
             ("cycle pause", None),
         ] {
-            assert_eq!(jump(command, &mut state), forwards, "{command}");
+            let expected = expected.map(|(forwards, label)| (forwards, label.to_owned()));
+            assert_eq!(jump(command, &mut state), expected, "{command}");
         }
     }
 

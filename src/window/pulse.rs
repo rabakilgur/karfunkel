@@ -114,7 +114,7 @@ impl Render for Pulse {
                         canvas(
                             |_, _, _| {},
                             move |bounds, (), window, _| {
-                                flash(bounds.center(), progress, |place| play_pause(pause, place), window)
+                                flash(bounds.center(), progress, |place| play_pause(pause, place), window);
                             },
                         )
                         .size_full(),
@@ -125,16 +125,16 @@ impl Render for Pulse {
     }
 }
 
-/// Paints an icon on its disc. It appears quickly, stays for a moment and fades, and grows all the while, slower and slower. `icon` gets what turns its coordinates into places in the window.
+/// Paints an icon on its disc. It appears quickly, stays for a moment and fades, and grows all the while, slower and slower. Returns its opacity. `icon` gets what turns its coordinates into places in the window.
 pub(super) fn flash(
     center: Point<Pixels>,
     progress: f32,
     icon: impl FnOnce(&dyn Fn(f32, f32) -> Point<Pixels>) -> PathBuilder,
     window: &mut Window,
-) {
+) -> f32 {
     let opacity = (progress / APPEARED).min((1. - progress) / (1. - FADES)).clamp(0., 1.);
     if opacity == 0. {
-        return;
+        return 0.;
     }
     let radius = RADIUS * (1. - 0.4 * (1. - progress).powi(3));
     let place = |x: f32, y: f32| center + point(px(x * radius), px(y * radius));
@@ -150,4 +150,5 @@ pub(super) fn flash(
             Err(error) => log::warn!("pulse: {error:#}"),
         }
     }
+    opacity
 }
