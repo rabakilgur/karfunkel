@@ -69,7 +69,7 @@ impl Thumbnailer {
                 if worker.wait(|state| state.time.is_none() || state.path.is_none()).closed {
                     return;
                 }
-                // Returns when closed, or when mpv is stuck or broken; the next request then gets a new instance.
+                // Returns when closed, or when mpv is broken or too slow; the next request then gets a new instance. Ending mpv takes as long as whatever mpv itself waits for, such as a network drive that does not answer.
                 if let Err(error) = serve(&worker, max, &on_thumbnail) {
                     log::warn!("thumbnails: {error:#}");
                 }
