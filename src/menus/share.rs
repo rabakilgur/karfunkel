@@ -19,7 +19,7 @@ use crate::{
         Player,
         state::{State, TrackKind},
     },
-    theme,
+    settings, theme,
     widgets::{action_row, icon, link_row, note_row, toggle_row},
     window::toast,
 };
@@ -95,8 +95,8 @@ fn listen(media: Media, port: u16) -> anyhow::Result<Share> {
 }
 
 /// The port to share on.
-fn wanted_port(_: &App) -> u16 {
-    80
+fn wanted_port(cx: &App) -> u16 {
+    settings::get(cx).port
 }
 
 fn other_port(port: u16) -> u16 {
@@ -304,7 +304,10 @@ fn page(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {
             page.row(problem(message.clone())).row(action_row(
                 icons::REPLAY,
                 format!("Use port {other} instead"),
-                move |_, _, cx| sharing.update(cx, |this, cx| this.start(other, cx)),
+                move |_, _, cx| {
+                    settings::update(cx, |settings| settings.port = other);
+                    sharing.update(cx, |this, cx| this.start(other, cx));
+                },
             ))
         }
         Status::On { urls, .. } => {

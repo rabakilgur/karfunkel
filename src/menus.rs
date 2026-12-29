@@ -15,23 +15,34 @@ use std::rc::Rc;
 
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Context, FocusHandle, KeyDownEvent, Pixels, Point, Render,
-    ScrollHandle, SharedString, Window, canvas, div, ease_out_quint, prelude::*, px,
+    ScrollHandle, SharedString, Window, canvas, div, ease_out_quint, point, prelude::*, px,
 };
 
 use crate::{
     player::Player,
     theme,
-    widgets::{Fade, back_row, panel},
+    widgets::{Fade, back_row, panel, scroll_bar, separator},
 };
 
+mod audio;
+mod choices;
+mod equalizer;
+mod picture;
 mod playback;
+mod sections;
 mod settings;
 pub mod share;
+mod subtitles;
 mod tracks;
 pub mod transcode;
 
+pub use audio::{BOOSTED, audio};
+pub use picture::picture;
 pub use playback::main;
-pub use tracks::{audio, picture, subtitles};
+pub use subtitles::subtitles;
+
+/// The height of the row that leads back, and the line below it.
+const BACK: f32 = 49.;
 
 type PageBuilder = Rc<dyn Fn(&mut Menu, &mut Window, &mut Context<Menu>) -> Page>;
 
@@ -116,6 +127,12 @@ impl Menu {
         }
     }
 
+    /// Scrolls a page of `hint_choice_row`s so that this one can be seen. For right after `push`.
+    fn show_row(&self, index: usize) {
+        let above = index.saturating_sub(1) as f32;
+        self.scroll.set_offset(point(px(0.), -theme::TALL_ROW * above));
+    }
+
     fn turned(&mut self, direction: f32, cx: &mut Context<Self>) {
         self.turn = (self.turn.0 + 1, direction);
         self.scroll.set_offset(Point::default());
@@ -190,8 +207,8 @@ impl Render for Menu {
         let measure = canvas(
             move |bounds, _, cx| {
                 let _ = this.update(cx, |menu, cx| {
-                    // The panel's border is outside of the content.
-                    let needed = f32::from(bounds.size.height) + 2.;
+                    // The panel's border and the way back are outside of the content.
+                    let needed = f32::from(bounds.size.height) + 2. + if depth > 1 { BACK } else { 0. };
                     match &mut menu.height {
                         Some(height) if height.target() == needed => return,
                         Some(height) => height.animate_to(needed, theme::FADE_IN),
@@ -206,15 +223,11 @@ impl Render for Menu {
         let content = div()
             .relative()
             .flex_none()
-            .py(px(4.))
+            .pb(px(4.))
+            .when(depth == 1, |content| content.pt(px(4.)))
             .flex()
             .flex_col()
             .child(measure.absolute().inset_0())
-            .when(depth > 1, |content| {
-                content
-                    .child(back_row(page.title, cx.listener(|menu, _, _, cx| menu.back(cx))))
-                    .child(div().flex_none().h(px(1.)).my(px(4.)).bg(theme::border()))
-            })
             .children(page.rows)
             .with_animation(
                 ("page", turns),
@@ -253,26 +266,51 @@ impl Render for Menu {
                 Some(height) => panel.h(height),
                 None => panel.max_h(room).opacity(0.),
             })
+            .flex()
+            .flex_col()
+            .when(depth > 1, |panel| {
+                let back = cx.listener(|menu: &mut Self, _, _, cx| menu.back(cx));
+                panel.child(
+                    div().flex_none().h(px(BACK)).pt(px(4.)).child(back_row(page.title, back)).child(separator()),
+                )
+            })
             .child(
                 div()
-                    .id("popover-content")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .flex()
-                    .flex_col()
-                    .child(content),
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .id("popover-content")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .flex()
+                            .flex_col()
+                            .child(content),
+                    )
+                    .child(scroll_bar(&self.scroll)),
             )
     }
+}
+
+/// A delay in seconds after a step of a tenth, or none to start over.
+fn delay(delay: f64, step: Option<f64>) -> f64 {
+    step.map_or(0., |step| (delay * 10. + step).round() / 10.)
+}
+
+fn delay_text(delay: f64) -> String {
+    if delay == 0. { "0 s".into() } else { format!("{delay:+.1} s") }
 }
 
 /// Lets the user pick files and plays them.
 pub fn open_dialog(player: &Player, cx: &mut App) {
     let options = gpui::PathPromptOptions { files: true, directories: false, multiple: true, prompt: None };
     let (picked, player) = (cx.prompt_for_paths(options), player.clone());
-    cx.spawn(async move |_| match picked.await {
+    cx.spawn(async move |cx| match picked.await {
         Ok(Ok(Some(files))) if !files.is_empty() => {
-            player.open(files.iter().map(|file| file.to_string_lossy().into_owned()).collect());
+            let files = files.iter().map(|file| file.to_string_lossy().into_owned()).collect();
+            cx.update(|cx| player.open(files, cx));
         }
         Ok(Err(error)) => log::error!("the file dialog failed: {error:#}"),
         _ => {}

@@ -146,7 +146,8 @@ impl PlayerWindow {
             _ => icons::VOLUME_HIGH,
         };
         let player = self.player.clone();
-        let slider = Slider::new("Volume", (0., 100.), volume, 1., move |volume, _, _| {
+        let loudest = if state.number("volume-max") >= menus::BOOSTED { menus::BOOSTED } else { 100. };
+        let slider = Slider::new("Volume", (0., loudest), volume, 1., move |volume, _, _| {
             player.set("volume", volume);
             player.set("mute", false);
         });

@@ -11,13 +11,16 @@ pub mod sheet;
 mod slider;
 
 pub use button::{icon, icon_button};
-pub use controls::{segments, switch};
+pub use controls::{segments, swatches, switch};
 pub use fade::Fade;
 pub use form::{badge, progress_bar, push_button};
-pub use menu_rows::{action_row, back_row, choice_row, link_row, note_row, slider_row, toggle_row};
+pub use menu_rows::{
+    action_row, back_row, choice_row, hint_choice_row, icon_slider_row, link_row, note_row, separator, slider_row,
+    stepper_row, toggle_row, value_row,
+};
 pub use panel::{Blurs, panel};
 pub use scroll_bar::scroll_bar;
-pub use slider::{Drag, Slider, drag_area};
+pub use slider::{Drag, GainSlider, Slider, drag_area};
 
 /// Whether the pointer is over the window. GPUI keeps the last hovered element after the pointer has left, so hover styles have to ask this too.
 ///

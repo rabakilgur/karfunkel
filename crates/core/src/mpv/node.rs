@@ -3,10 +3,13 @@ use std::{
     ptr,
 };
 
+use serde::{Deserialize, Serialize};
+
 use super::ffi::{self, RawNode, RawNodeList, RawValue};
 
 /// A value of an mpv property.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
 pub enum Node {
     #[default]
     None,

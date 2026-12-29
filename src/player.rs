@@ -3,21 +3,28 @@
 use std::{
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, MutexGuard,
+        Arc, Mutex, MutexGuard, Once,
         atomic::{AtomicU64, Ordering},
     },
     thread,
 };
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, anyhow};
 use async_channel::{Receiver, Sender};
-use gpui::{App, AppContext as _, Context, Entity, EventEmitter};
+use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Task};
 use karfunkel_core::{
     mpv::{self, EndReason, Event, Mpv, Node},
     paths,
 };
+use windows::Win32::{
+    System::Com::CoTaskMemFree,
+    UI::Shell::{FOLDERID_Pictures, KF_FLAG_DEFAULT, SHGetKnownFolderPath},
+};
 
-use crate::startup;
+use crate::{
+    settings::{self, Defaults, Settings},
+    startup,
+};
 
 pub mod state;
 use state::{OBSERVED, State};
@@ -46,8 +53,11 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("osd-duration", "1200"),
     // The default is the bar, which is off.
     ("osd-on-seek", "msg"),
-    // As mpv does when it is started without a console; the working directory can be anything then.
-    ("screenshot-dir", "~~desktop/"),
+    // Everything else is the same for all files, or starts afresh.
+    ("watch-later-options", "start,vid,aid,sid,sub-delay,audio-delay"),
+    // What belongs to one file. mpv would take it along to the next one. Not `edition`: mpv loads the file again to change it.
+    ("reset-on-next-file", "ab-loop-a,ab-loop-b,loop-file,audio-delay,sub-delay,video-aspect-override,video-rotate"),
+    ("screenshot-template", "%F %04n"),
 ];
 
 /// A handle to the player. Cheap to clone; none of its methods wait for mpv.
@@ -62,6 +72,8 @@ pub struct Player {
 pub enum PlayerEvent {
     /// Something could not be played or loaded. The text is meant for the user.
     Failed(String),
+    /// The last file has ended, and the user doesn't want the window to stay.
+    Finished,
     /// mpv is shutting down, and the app follows.
     Closing,
 }
@@ -108,13 +120,28 @@ impl Player {
     }
 
     /// Runs an mpv command, as in `input.conf`.
-    pub fn command(&self, args: &[&str]) {
-        self.link.send(Request::Command(args.iter().map(|arg| (*arg).to_owned()).collect()));
+    pub fn command(&self, args: &[impl AsRef<str>]) {
+        self.link.send(Request::Command(args.iter().map(|arg| arg.as_ref().to_owned()).collect()));
+    }
+
+    /// Runs an mpv command and says whether it worked.
+    pub fn run(&self, args: &[&str], cx: &App) -> Task<Result<()>> {
+        let args: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        let mpv = match &*self.link.connection() {
+            Connection::Ready(mpv) => mpv.clone(),
+            _ => return Task::ready(Err(anyhow!("mpv is not running"))),
+        };
+        cx.background_executor().spawn(async move { mpv.command(&args.iter().map(String::as_str).collect::<Vec<_>>()) })
+    }
+
+    /// Keeps `audio-device-list` in `state()` from the first call on. Asking Windows for it takes a while, so this waits until somebody wants to see it.
+    pub fn watch_devices(&self) {
+        self.link.watches_devices.call_once(|| self.link.send(Request::Observe("audio-device-list")));
     }
 
     /// Plays files or URLs in place of the current ones.
-    pub fn open(&self, files: Vec<String>) {
-        self.link.open(files);
+    pub fn open(&self, files: Vec<String>, cx: &App) {
+        self.link.open(files, settings::get(cx).play_folder);
     }
 
     /// Starts, pauses, or plays again from the beginning after the end.
@@ -168,6 +195,7 @@ pub struct Link {
     /// The one local file the user opened, until it plays or fails.
     opened: Mutex<Option<String>>,
     opens_files: bool,
+    watches_devices: Once,
 }
 
 enum Connection {
@@ -180,9 +208,11 @@ enum Connection {
 enum Request {
     Set(String, Node),
     Command(Vec<String>),
+    Observe(&'static str),
 }
 
 enum Update {
+    Defaults(Defaults),
     Property(String, Node),
     FileStarted,
     PlaybackStarted,
@@ -192,7 +222,11 @@ enum Update {
 impl Update {
     fn apply(self, state: &mut State, cx: &mut Context<State>) {
         match self {
-            Self::Property(name, value) => state.apply(&name, value),
+            Self::Defaults(defaults) => settings::set_defaults(defaults, cx),
+            Self::Property(name, value) => {
+                settings::observe(&name, &value, cx);
+                state.apply(&name, value);
+            }
             Self::FileStarted => state.start_file(),
             Self::PlaybackStarted => state.started = true,
             Self::Event(event) => cx.emit(event),
@@ -201,7 +235,7 @@ impl Update {
 }
 
 /// Starts mpv on a thread of its own and plays `files` as soon as it is ready.
-pub fn start(files: Vec<String>) -> Arc<Link> {
+pub fn start(files: Vec<String>, settings: Settings) -> Arc<Link> {
     let (sender, updates) = async_channel::unbounded();
     let link = Arc::new(Link {
         connection: Mutex::new(Connection::Waiting(Vec::new())),
@@ -211,14 +245,15 @@ pub fn start(files: Vec<String>) -> Arc<Link> {
         seconds_per_pixel: AtomicU64::new(HIDDEN.to_bits()),
         opened: Mutex::new(None),
         opens_files: !files.is_empty(),
+        watches_devices: Once::new(),
     });
     let shared = link.clone();
     let play = move || {
         // Looking at the files may take a while on a network drive, so not even that happens on the main thread.
         if shared.opens_files {
-            shared.open(files);
+            shared.open(files, settings.play_folder);
         }
-        run(&shared, &sender);
+        run(&shared, &settings, &sender);
     };
     thread::Builder::new().name("mpv".into()).spawn(play).expect("Windows can start a thread");
     link
@@ -241,14 +276,14 @@ impl Link {
         }
     }
 
-    fn open(&self, files: Vec<String>) {
+    fn open(&self, files: Vec<String>, folder: bool) {
         let files: Vec<_> = files.into_iter().map(absolute).collect();
         let single = match &files[..] {
             [file] if !is_url(file) => Some(file.clone()),
             _ => None,
         };
         // A single file brings the rest of its folder along for the next button, but not the folders in there.
-        let siblings = single.as_ref().is_some_and(|file| !Path::new(file).is_dir());
+        let siblings = folder && single.as_ref().is_some_and(|file| !Path::new(file).is_dir());
         *self.opened() = single;
         self.send(Request::Set("autocreate-playlist".into(), if siblings { "same" } else { "no" }.into()));
         self.send(Request::Set("directory-mode".into(), if siblings { "ignore" } else { "auto" }.into()));
@@ -265,6 +300,7 @@ impl Request {
         let result = match self {
             Self::Set(name, value) => mpv.set_async(&name, value),
             Self::Command(args) => mpv.command_async(&args.iter().map(String::as_str).collect::<Vec<_>>()),
+            Self::Observe(name) => mpv.observe(name),
         };
         if let Err(error) = result {
             log::error!("{error:#}");
@@ -284,8 +320,45 @@ fn absolute(file: String) -> String {
     std::path::absolute(&file).map_or(file, |path| path.to_string_lossy().into_owned())
 }
 
+/// The user's folder for pictures, which may be anywhere.
+fn pictures_dir() -> String {
+    // SAFETY: Windows allocates the path, and it is freed exactly once after the copy.
+    let path = unsafe {
+        SHGetKnownFolderPath(&FOLDERID_Pictures, KF_FLAG_DEFAULT, None).map(|path| {
+            let text = path.to_string();
+            CoTaskMemFree(Some(path.0.cast()));
+            text
+        })
+    };
+    match path {
+        Ok(Ok(path)) => path,
+        _ => "~~desktop/".into(),
+    }
+}
+
+/// Applies the user's settings on top of `mpv.conf`, and returns what that said.
+fn apply(settings: &Settings, mpv: &Mpv) -> Defaults {
+    let defaults = Settings::names().map(|name| (name, mpv.get(name))).collect();
+    for (name, value) in settings.properties(&defaults) {
+        // Without its device, for example headphones that are switched off, mpv would stay silent.
+        let missing = name == "audio-device"
+            && !mpv.get("audio-device-list").items().iter().any(|device| *device.get("name") == value);
+        if missing {
+            log::warn!("the audio device {value:?} is not there");
+        } else if let Err(error) = mpv.set(name, value) {
+            log::error!("settings: {error:#}");
+        }
+    }
+    for command in settings.commands() {
+        if let Err(error) = mpv.command(&command.iter().map(String::as_str).collect::<Vec<_>>()) {
+            log::error!("settings: {error:#}");
+        }
+    }
+    defaults
+}
+
 /// The flag says whether the user's `mpv.conf` had to be left out.
-fn connect() -> Result<(Mpv, bool)> {
+fn connect(settings: &Settings) -> Result<(Mpv, bool, Defaults)> {
     mpv::load(&paths::runtime_dir())?;
     let directory = paths::config_dir();
     let directory = directory.to_string_lossy();
@@ -295,9 +368,14 @@ fn connect() -> Result<(Mpv, bool)> {
     if let Err(error) = std::fs::create_dir_all(&cache) {
         log::warn!("no shader cache in {}: {error}", cache.display());
     }
-    let cache = cache.to_string_lossy();
+    let (cache, pictures) = (cache.to_string_lossy(), pictures_dir());
     let create = |config| {
-        let config = [("config", config), ("config-dir", &*directory), ("gpu-shader-cache-dir", &*cache)];
+        let config = [
+            ("config", config),
+            ("config-dir", &*directory),
+            ("gpu-shader-cache-dir", &*cache),
+            ("screenshot-dir", &*pictures),
+        ];
         Mpv::new(&[&config, REQUIRED, DEFAULTS].concat())
     };
     let (mpv, ignored) = match create("yes") {
@@ -312,10 +390,11 @@ fn connect() -> Result<(Mpv, bool)> {
         mpv.set(name, *value)?;
     }
     mpv.request_log(if log::log_enabled!(log::Level::Info) { "info" } else { "error" })?;
+    let defaults = apply(settings, &mpv);
     for name in OBSERVED {
         mpv.observe(name)?;
     }
-    Ok((mpv, ignored))
+    Ok((mpv, ignored, defaults))
 }
 
 /// The reason to tell the user. mpv only says "loading failed" for most of them and logs the rest, as in `Cannot open file 'x': No such file or directory`.
@@ -326,11 +405,18 @@ fn why<'a>(reason: &'a str, first_error: &'a str) -> &'a str {
     first_error.rsplit(": ").next().unwrap_or(first_error)
 }
 
+/// Whether a file would start at its very end. `start` is a text such as `59.96`, or `none`.
+fn is_over(start: &Node, duration: &Node) -> bool {
+    let start = start.as_str().and_then(|start| start.parse::<f64>().ok());
+    start.zip(duration.as_f64()).is_some_and(|(start, duration)| start > 0. && start > duration - 1.)
+}
+
 /// Waits for mpv's events until it shuts down. The channel closes at the end, which quits the app.
-fn run(link: &Link, updates: &Sender<Update>) {
+fn run(link: &Link, settings: &Settings, updates: &Sender<Update>) {
     let send = |update| drop(updates.try_send(update));
-    let mpv = match connect().context("mpv could not start") {
-        Ok((mpv, ignored)) => {
+    let mpv = match connect(settings).context("mpv could not start") {
+        Ok((mpv, ignored, defaults)) => {
+            send(Update::Defaults(defaults));
             if ignored {
                 send(Update::Event(PlayerEvent::Failed(
                     "mpv can't start with your mpv.conf, so it was ignored".into(),
@@ -360,12 +446,20 @@ fn run(link: &Link, updates: &Sender<Update>) {
 
     // While the first file is on its way, the idle screen must not flash up.
     let mut starting = link.opens_files;
+    let (mut finished, mut watched) = (false, false);
     let mut path = String::new();
     let mut first_error = String::new();
     let (mut sent_time, mut sent_buffered, mut network) = (0., 0., false);
     loop {
         match mpv.wait_event(-1.) {
             Event::Property { name, value } => {
+                // By itself, mpv would end now unless told otherwise. The window does that, as it may have to ask first.
+                if finished && name == "idle-active" && value.as_bool() == Some(true) {
+                    finished = false;
+                    if mpv.get("keep-open").as_bool() == Some(false) {
+                        send(Update::Event(PlayerEvent::Finished));
+                    }
+                }
                 let seconds_per_pixel = f64::from_bits(link.seconds_per_pixel.load(Ordering::Relaxed));
                 // While hidden, only the newest value is kept, for the moment the controls come back.
                 let shows = |value: &Node, latest: &AtomicU64, sent: &mut f64| {
@@ -396,17 +490,25 @@ fn run(link: &Link, updates: &Sender<Update>) {
             }
             Event::StartFile => {
                 starting = false;
+                finished = false;
                 path = mpv.get("path").as_str().unwrap_or_default().to_owned();
                 first_error.clear();
                 link.time.store(0, Ordering::Relaxed);
                 link.buffered.store(0, Ordering::Relaxed);
                 send(Update::FileStarted);
             }
+            Event::FileLoaded => watched = is_over(&mpv.get("start"), &mpv.get("duration")),
             Event::PlaybackRestart => {
                 startup::trace_once("first video frame");
                 link.opened().take();
+                // mpv also resumes what was watched to the end, and would only show the last picture.
+                if std::mem::take(&mut watched) {
+                    Request::Command(["seek", "0", "absolute+exact"].map(str::to_owned).into()).run(&mpv);
+                    Request::Set("pause".into(), false.into()).run(&mpv);
+                }
                 send(Update::PlaybackStarted);
             }
+            Event::EndFile(EndReason::Finished) => finished = true,
             Event::EndFile(EndReason::Error(reason)) => {
                 log::error!("{path}: {reason}");
                 let reason = why(&reason, &first_error);
@@ -458,5 +560,16 @@ mod tests {
     fn only_paths_are_made_absolute() {
         assert_eq!(absolute("https://example.org/a.m3u8".into()), "https://example.org/a.m3u8");
         assert!(Path::new(&absolute("film.mkv".into())).is_absolute());
+    }
+
+    #[test]
+    fn only_the_very_end_counts_as_over() {
+        let over = |start: &str, duration: Node| is_over(&start.into(), &duration);
+        assert!(over("60.000666", 60.0.into()));
+        assert!(over("59.960000", 60.0.into()));
+        assert!(!over("58.000000", 60.0.into()));
+        assert!(!over("none", 60.0.into()));
+        assert!(!over("0.000000", 0.5.into()), "short clips start as usual");
+        assert!(!over("60", Node::None), "live streams have no end");
     }
 }

@@ -35,5 +35,41 @@ pub const MUSIC: &str = "\u{E8D6}";
 pub const CONVERT: &str = "\u{E8AB}";
 pub const SHARE: &str = "\u{E72D}";
 pub const COPY: &str = "\u{E8C8}";
-pub const INFO: &str = "\u{E946}";
 pub const WARNING: &str = "\u{E7BA}";
+pub const INFO: &str = "\u{E946}";
+
+pub const MINUS: &str = "\u{E738}";
+pub const PLUS: &str = "\u{E710}";
+pub const UNDO: &str = "\u{E7A7}";
+
+pub const LINK: &str = "\u{E71B}";
+pub const CHAPTERS: &str = "\u{E8FD}";
+pub const EDITION: &str = "\u{E8F1}";
+pub const CAMERA: &str = "\u{E722}";
+pub const STATISTICS: &str = "\u{E9D2}";
+pub const START: &str = "\u{E892}";
+pub const END: &str = "\u{E893}";
+
+pub const DELAY: &str = "\u{E916}";
+pub const TEXT_SIZE: &str = "\u{E8E9}";
+pub const POSITION: &str = "\u{E8CB}";
+pub const STYLE: &str = "\u{E8D3}";
+pub const DEVICE: &str = "\u{E7F5}";
+pub const LOUDNESS: &str = "\u{E9D9}";
+pub const BOOST: &str = "\u{E767}";
+pub const EQUALIZER: &str = "\u{E9E9}";
+pub const CHANNELS: &str = "\u{E7F6}";
+
+pub const UPSCALING: &str = "\u{E8A3}";
+pub const SHARPEN: &str = "\u{E890}";
+pub const COLORS: &str = "\u{E790}";
+pub const ASPECT: &str = "\u{E7FB}";
+pub const FILL: &str = "\u{E9A6}";
+pub const ROTATE: &str = "\u{E7AD}";
+pub const DEINTERLACE: &str = "\u{E8E3}";
+pub const DEBAND: &str = "\u{E771}";
+pub const MOTION: &str = "\u{E8B2}";
+pub const HDR: &str = "\u{E706}";
+pub const PLAY_OUTLINE: &str = "\u{E768}";
+pub const EXTERNAL: &str = "\u{E8A7}";
+pub const FOLDER: &str = "\u{E8DE}";

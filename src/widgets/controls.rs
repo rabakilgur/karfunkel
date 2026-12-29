@@ -3,10 +3,12 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnimationExt as _, App, ElementId, Role, SharedString, SpringAnimation, Toggled, Window, div, prelude::*, px,
+    AnimationExt as _, App, ClickEvent, ElementId, Hsla, Role, SharedString, SpringAnimation, Toggled, Window, div,
+    prelude::*, px,
 };
 
-use crate::theme;
+use super::icon;
+use crate::{icons, theme};
 
 /// Shows whether something is on. The row around it takes the click.
 pub fn switch(id: impl Into<ElementId>, on: bool, cx: &App) -> impl IntoElement {
@@ -65,4 +67,86 @@ pub fn segments<T: Copy + PartialEq + 'static>(
                 .child(label)
         }),
     )
+}
+
+/// Two buttons around a value, and one to take it back to where it started if that is somewhere else.
+pub fn stepper(
+    name: &'static str,
+    value: impl Into<SharedString>,
+    changed: bool,
+    // Gets -1 or 1 for a step, and `None` to start over.
+    on_step: impl Fn(Option<f64>, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let on_step = Rc::new(on_step);
+    let button = |glyph, label, step| {
+        let on_step = on_step.clone();
+        small_button(SharedString::from(format!("{name}: {label}")), glyph, move |_, window, cx| {
+            on_step(step, window, cx);
+        })
+    };
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .when(changed, |stepper| stepper.child(button(icons::UNDO, "reset", None)))
+        .child(button(icons::MINUS, "less", Some(-1.)))
+        .child(div().min_w(px(52.)).flex().justify_center().text_color(theme::muted()).child(value.into()))
+        .child(button(icons::PLUS, "more", Some(1.)))
+}
+
+fn small_button(
+    label: SharedString,
+    glyph: &'static str,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(label.clone())
+        .role(Role::Button)
+        .aria_label(label)
+        .focusable()
+        .tab_stop(true)
+        .flex_none()
+        .size(px(26.))
+        .rounded(px(5.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .hover(|style| style.bg(theme::hover()))
+        .active(|style| style.bg(theme::pressed()))
+        .focus_visible(|style| style.bg(theme::hover()))
+        .on_click(on_click)
+        .child(icon(glyph, 12.))
+}
+
+/// Colours to choose from. Their names are for screen readers.
+pub fn swatches<T: Copy + PartialEq + 'static>(
+    colors: impl IntoIterator<Item = (T, &'static str, Hsla)>,
+    current: Option<T>,
+    on_select: impl Fn(T, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let on_select = Rc::new(on_select);
+    div().flex_none().flex().gap(px(6.)).children(colors.into_iter().map(move |(choice, name, color)| {
+        let (on_select, selected) = (on_select.clone(), current == Some(choice));
+        div()
+            .id(name)
+            .role(Role::RadioButton)
+            .aria_label(name)
+            .aria_toggled(Toggled::from(selected))
+            .focusable()
+            .tab_stop(true)
+            .size(px(26.))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .border_2()
+            .map(
+                |ring| {
+                    if selected { ring.border_color(theme::text()) } else { ring.border_color(theme::text().alpha(0.)) }
+                },
+            )
+            .focus_visible(|style| style.border_color(theme::muted()))
+            .on_click(move |_, window, cx| on_select(choice, window, cx))
+            .child(div().size(px(18.)).rounded_full().bg(color))
+    }))
 }

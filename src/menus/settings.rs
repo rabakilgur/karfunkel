@@ -1,33 +1,144 @@
-//! The settings panel.
+//! The settings panel: a list of categories and the options of the chosen one.
 
-use gpui::{App, Context, Render, Window, div, prelude::*, px};
-use karfunkel_core::paths;
-
-use crate::{
-    icons, theme,
-    widgets::{action_row, note_row, sheet},
+use gpui::{
+    Animation, AnimationExt as _, App, Context, Render, Role, ScrollHandle, SharedString, Window, div, prelude::*, px,
 };
 
-const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
+use crate::{
+    icons,
+    player::Player,
+    theme,
+    widgets::{icon, scroll_bar, sheet},
+};
 
-pub fn open(window: &mut Window, cx: &mut App) {
-    let settings = cx.new(|_| Settings);
-    sheet::open("Settings", px(640.), Some(px(480.)), settings, window, cx);
+mod pages;
+
+/// Narrower windows only show the icons of the categories.
+const ROOM_FOR_NAMES: f32 = 560.;
+
+pub fn open(player: &Player, window: &mut Window, cx: &mut App) {
+    let player = player.clone();
+    let panel = cx.new(|cx| {
+        // mpv's properties change without this view knowing.
+        cx.observe(player.entity(), |_, _, cx| cx.notify()).detach();
+        SettingsPanel { player, category: Category::Playback, choosing: None, scroll: ScrollHandle::new() }
+    });
+    sheet::open("Settings", px(640.), Some(px(480.)), panel, window, cx);
 }
 
-struct Settings;
+#[derive(Clone, Copy, PartialEq)]
+enum Category {
+    Playback,
+    Video,
+    Audio,
+    Subtitles,
+    Sharing,
+    About,
+}
 
-impl Render for Settings {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+const CATEGORIES: [(Category, &str, &str); 6] = [
+    (Category::Playback, icons::PLAY_OUTLINE, "Playback"),
+    (Category::Video, icons::VIDEO, "Video"),
+    (Category::Audio, icons::BOOST, "Audio"),
+    (Category::Subtitles, icons::SUBTITLES, "Subtitles"),
+    (Category::Sharing, icons::SHARE, "Sharing"),
+    (Category::About, icons::INFO, "About"),
+];
+
+struct SettingsPanel {
+    player: Player,
+    category: Category,
+    /// The title and the mpv property whose language is being chosen.
+    choosing: Option<(&'static str, &'static str)>,
+    scroll: ScrollHandle,
+}
+
+impl Render for SettingsPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let names = window.viewport_size().width >= px(ROOM_FOR_NAMES);
+        let accent = theme::accent(cx);
+        let categories = CATEGORIES.map(|(category, glyph, name)| {
+            let selected = category == self.category;
+            div()
+                .id(name)
+                .role(Role::Tab)
+                .aria_label(name)
+                .aria_selected(selected)
+                .focusable()
+                .tab_stop(true)
+                .flex_none()
+                .relative()
+                .h(px(36.))
+                .px(px(12.))
+                .rounded(px(5.))
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .when(selected, |tab| {
+                    tab.bg(theme::hover())
+                        .child(div().absolute().left_0().top(px(10.)).w(px(3.)).h(px(16.)).rounded_full().bg(accent))
+                })
+                .hover(|style| style.bg(theme::hover()))
+                .focus_visible(|style| style.bg(theme::hover()))
+                .on_click(cx.listener(move |panel, _, _, cx| {
+                    (panel.category, panel.choosing) = (category, None);
+                    panel.scroll.set_offset(Default::default());
+                    cx.notify();
+                }))
+                .child(icon(glyph, 16.))
+                .when(names, |tab| tab.child(name))
+        });
+        let options = match (self.choosing, self.category) {
+            (Some((title, property)), _) => self.languages(title, property, cx),
+            (_, Category::Playback) => self.playback(cx),
+            (_, Category::Video) => self.video(cx),
+            (_, Category::Audio) => self.audio(cx),
+            (_, Category::Subtitles) => self.subtitles(cx),
+            (_, Category::Sharing) => Self::sharing(cx),
+            (_, Category::About) => self.about(cx),
+        };
+        let page = SharedString::from(format!("{}-{:?}", self.category as usize, self.choosing));
         div()
-            .py(px(4.))
-            .border_t_1()
-            .border_color(theme::border())
-            .child(note_row(format!("Karfunkel {}", env!("CARGO_PKG_VERSION"))))
-            .child(action_row(icons::OPEN, "Open configuration folder", |_, _, cx| {
-                cx.background_executor().spawn(async { std::fs::create_dir_all(paths::config_dir()) }).detach();
-                cx.open_with_system(&paths::config_dir());
-            }))
-            .child(action_row(icons::MENU, "Source code", |_, _, cx| cx.open_url(REPOSITORY)))
+            .size_full()
+            .flex()
+            .child(
+                div()
+                    .id("categories")
+                    .flex_none()
+                    .h_full()
+                    .overflow_y_scroll()
+                    .px(px(8.))
+                    .pb(px(8.))
+                    .when(names, |categories| categories.w(px(168.)))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .children(categories),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .relative()
+                    .child(
+                        div()
+                            .id("options")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .pl(px(4.))
+                            .pr(px(12.))
+                            .pb(px(12.))
+                            .flex()
+                            .flex_col()
+                            .when(self.choosing.is_none(), |list| list.gap(px(4.)))
+                            .children(options)
+                            .with_animation(page, Animation::new(theme::FADE_IN), |list, progress| {
+                                list.opacity(progress)
+                            }),
+                    )
+                    .child(scroll_bar(&self.scroll)),
+            )
     }
 }

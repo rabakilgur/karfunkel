@@ -1,15 +1,24 @@
 //! The rows a popover page is made of. The label doubles as the element's id, so it has to be unique on its page.
 
 use gpui::{
-    App, ClickEvent, Div, FontWeight, Role, SharedString, Stateful, Toggled, Window, div, prelude::*, px, white,
+    App, ClickEvent, Div, ElementId, FontWeight, Role, SharedString, Stateful, Toggled, Window, div, prelude::*, px,
+    white,
 };
 
-use super::{Slider, icon, switch};
+use super::{Slider, controls::stepper, icon, switch};
 use crate::{icons, theme};
 
 fn row(label: SharedString, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Stateful<Div> {
+    row_with_id(label.clone(), label, on_click)
+}
+
+fn row_with_id(
+    id: impl Into<ElementId>,
+    label: SharedString,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
     div()
-        .id(label.clone())
+        .id(id)
         .role(Role::MenuItem)
         .aria_label(label)
         .focusable()
@@ -26,6 +35,10 @@ fn row(label: SharedString, on_click: impl Fn(&ClickEvent, &mut Window, &mut App
         .active(|style| style.bg(theme::pressed()))
         .focus_visible(|style| style.bg(theme::hover()))
         .on_click(on_click)
+}
+
+fn check(selected: bool) -> Div {
+    icon(if selected { icons::CHECK } else { "" }, 14.).w(px(16.))
 }
 
 /// Leads to another page and shows the current value.
@@ -54,9 +67,28 @@ pub fn choice_row(
     row(label.clone(), on_click)
         .role(Role::MenuItemRadio)
         .aria_toggled(Toggled::from(selected))
-        .child(icon(if selected { icons::CHECK } else { "" }, 14.))
+        .child(check(selected))
         .child(div().flex_1().min_w_0().truncate().child(label))
         .child(div().flex_none().text_color(theme::muted()).child(detail.into()))
+}
+
+/// A choice with a quiet second line that explains it. For labels that may not be unique, it has an id of its own.
+pub fn hint_choice_row(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    hint: impl Into<SharedString>,
+    selected: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let (label, hint) = (label.into(), hint.into());
+    row_with_id(id, label.clone(), on_click)
+        .role(Role::MenuItemRadio)
+        .aria_toggled(Toggled::from(selected))
+        .when(!hint.is_empty(), |row| row.h(theme::TALL_ROW))
+        .child(check(selected))
+        .child(div().flex_1().min_w_0().child(div().truncate().child(label)).when(!hint.is_empty(), |text| {
+            text.child(div().truncate().text_size(px(12.)).line_height(px(16.)).text_color(theme::muted()).child(hint))
+        }))
 }
 
 pub fn toggle_row(
@@ -76,12 +108,7 @@ pub fn toggle_row(
 }
 
 /// A slider below its label and current value.
-pub fn slider_row(
-    label: impl Into<SharedString>,
-    value: impl Into<SharedString>,
-    mut slider: Slider,
-) -> impl IntoElement {
-    slider.keyboard = true;
+pub fn slider_row(label: impl Into<SharedString>, value: impl Into<SharedString>, slider: Slider) -> impl IntoElement {
     div()
         .flex_none()
         .px(px(14.))
@@ -97,7 +124,43 @@ pub fn slider_row(
                 .child(label.into())
                 .child(div().text_color(theme::muted()).child(value.into())),
         )
-        .child(slider)
+        .child(slider.with_keyboard())
+}
+
+/// A `slider_row` for pages whose other rows have icons.
+pub fn icon_slider_row(
+    glyph: &'static str,
+    label: impl Into<SharedString>,
+    value: impl Into<SharedString>,
+    slider: Slider,
+) -> impl IntoElement {
+    div()
+        .flex_none()
+        .pl(px(14.))
+        .flex()
+        .child(icon(glyph, 16.).mt(px(6.)))
+        .child(div().flex_1().ml(px(-4.)).child(slider_row(label, value, slider)))
+}
+
+/// Changes its value in steps. `on_step` gets -1 or 1, or `None` to start over.
+pub fn stepper_row(
+    glyph: &'static str,
+    label: &'static str,
+    value: impl Into<SharedString>,
+    changed: bool,
+    on_step: impl Fn(Option<f64>, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .flex_none()
+        .h(theme::ROW)
+        .pl(px(14.))
+        .pr(px(9.))
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .child(icon(glyph, 16.))
+        .child(div().flex_1().min_w_0().truncate().child(label))
+        .child(stepper(label, value, changed, on_step))
 }
 
 /// Does something at once.
@@ -106,8 +169,26 @@ pub fn action_row(
     label: impl Into<SharedString>,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    value_row(glyph, label, "", on_click)
+}
+
+/// Does something at once and shows what that led to.
+pub fn value_row(
+    glyph: &'static str,
+    label: impl Into<SharedString>,
+    value: impl Into<SharedString>,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
     let label = label.into();
-    row(label.clone(), on_click).child(icon(glyph, 16.)).child(div().flex_1().min_w_0().truncate().child(label))
+    row(label.clone(), on_click)
+        .child(icon(glyph, 16.))
+        .child(div().flex_1().min_w_0().truncate().child(label))
+        .child(div().flex_none().text_color(theme::muted()).child(value.into()))
+}
+
+/// A thin line between groups of rows.
+pub fn separator() -> Div {
+    div().flex_none().h(px(1.)).my(px(4.)).bg(theme::border())
 }
 
 /// Quiet text, for example why a page is empty.
@@ -121,6 +202,6 @@ pub fn back_row(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     row(title.clone(), on_click)
-        .child(icon(icons::BACK, 12.))
+        .child(icon(icons::BACK, 12.).w(px(16.)))
         .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(white()).child(title))
 }

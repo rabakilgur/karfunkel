@@ -1,13 +1,13 @@
 //! Keeps the window and mpv in step: size, display, picture and the states that both can change.
 
-use gpui::{App, Context, Pixels, Window};
+use gpui::{App, Context, Pixels, Window, WindowBounds};
 use windows::Win32::UI::WindowsAndMessaging::{SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE};
 
 use super::{PlayerWindow, native};
 use crate::{
     menus::{share, transcode},
     player::state::{State, TrackKind},
-    theme,
+    settings, theme,
     video_layer::VideoLayer,
 };
 
@@ -47,6 +47,11 @@ impl PlayerWindow {
         if maximized != self.maximized {
             self.maximized = maximized;
             self.player.set("window-maximized", maximized);
+        }
+        if !minimized {
+            let (WindowBounds::Windowed(bounds) | WindowBounds::Maximized(bounds) | WindowBounds::Fullscreen(bounds)) =
+                window.window_bounds();
+            settings::update(cx, |settings| (settings.window, settings.maximized) = (Some(bounds), maximized));
         }
 
         let scale = window.scale_factor();

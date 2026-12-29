@@ -17,6 +17,8 @@ pub const BUTTON: Pixels = px(36.);
 pub const SEEK_BAR: Pixels = px(18.);
 pub const POPOVER_WIDTH: Pixels = px(280.);
 pub const ROW: Pixels = px(36.);
+/// A row with a second line.
+pub const TALL_ROW: Pixels = px(48.);
 
 pub const FADE_IN: Duration = Duration::from_millis(150);
 pub const FADE_OUT: Duration = Duration::from_millis(250);

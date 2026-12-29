@@ -36,6 +36,50 @@ pub const OBSERVED: &[&str] = &[
     "window-maximized",
     "window-minimized",
     "display-swapchain",
+    // For the menus and the settings.
+    "ab-loop-a",
+    "ab-loop-b",
+    "alang",
+    "audio-channels",
+    "audio-delay",
+    "audio-device",
+    "audio-exclusive",
+    "audio-pitch-correction",
+    "audio-spdif",
+    "brightness",
+    "contrast",
+    "current-edition",
+    "deband",
+    "deinterlace",
+    "edition-list",
+    "gamma",
+    "hue",
+    "hwdec",
+    "interpolation",
+    "keep-open",
+    "mpv-version",
+    "panscan",
+    "saturation",
+    "save-position-on-quit",
+    "screenshot-dir",
+    "slang",
+    "sub-ass-override",
+    "sub-auto",
+    "sub-border-style",
+    "sub-color",
+    "sub-delay",
+    "sub-font-size",
+    "sub-outline-size",
+    "sub-pos",
+    "sub-scale",
+    "sub-shadow-offset",
+    "target-colorspace-hint",
+    "target-peak",
+    "tone-mapping",
+    "video-aspect-override",
+    "video-rotate",
+    "video-sync",
+    "volume-max",
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -98,12 +142,13 @@ pub struct Track {
     pub title: Option<String>,
     pub language: Option<String>,
     pub selected: bool,
+    pub codec: Option<String>,
+    /// As mpv names it, for example `stereo` or `5.1(side)`.
+    pub channels: Option<String>,
+    /// From a file of its own.
+    pub external: bool,
     /// A cover rather than a video.
     pub still: bool,
-    /// From another file than the one that plays.
-    pub external: bool,
-    /// As ffmpeg names it.
-    pub codec: Option<String>,
     /// The number of the stream within its file.
     pub stream: Option<i64>,
     /// In pixels, for videos.
@@ -193,6 +238,29 @@ impl State {
         self.values.get(name).unwrap_or(&Node::None)
     }
 
+    /// `value` as a number, 0 if there is none.
+    pub fn number(&self, name: &str) -> f64 {
+        self.value(name).as_f64().unwrap_or_default()
+    }
+
+    /// `value` the way `mpv.conf` writes it. Of a list, only the first item counts.
+    pub fn text(&self, name: &str) -> String {
+        let value = self.value(name);
+        match value.items().first().unwrap_or(value) {
+            Node::Flag(true) => "yes".into(),
+            Node::Flag(false) => "no".into(),
+            Node::Int(number) => number.to_string(),
+            Node::Double(number) => number.to_string(),
+            Node::String(text) => text.clone(),
+            _ => String::new(),
+        }
+    }
+
+    /// Whether `value` is on, or set to anything but `no`.
+    pub fn is_on(&self, name: &str) -> bool {
+        !matches!(&*self.text(name), "" | "no")
+    }
+
     /// The selected track of a kind.
     pub fn track(&self, kind: TrackKind) -> Option<&Track> {
         self.tracks.iter().find(|track| track.kind == kind && track.selected)
@@ -263,9 +331,10 @@ impl Track {
             title: text("title"),
             language: text("lang"),
             selected: flag("selected"),
-            still: flag("image") || flag("albumart"),
-            external: flag("external"),
             codec: text("codec"),
+            channels: text("demux-channels"),
+            external: flag("external"),
+            still: flag("image") || flag("albumart"),
             stream: node.get("ff-index").as_i64(),
             height: node.get("demux-h").as_i64(),
         })
@@ -335,6 +404,25 @@ mod tests {
         assert_eq!(applied("display-swapchain", 42_i64).swap_chain, Some(42));
         assert_eq!(applied("display-swapchain", Node::None).swap_chain, None);
         assert_eq!(applied("sub-delay", 0.5).values["sub-delay"], Node::Double(0.5));
+    }
+
+    #[test]
+    fn values_read_like_mpv_conf() {
+        for (value, text, on) in [
+            (Node::Flag(false), "no", false),
+            (Node::Flag(true), "yes", true),
+            ("auto".into(), "auto", true),
+            (vec!["no"].into(), "no", false),
+            (Node::Array(vec![]), "", false),
+            (400_i64.into(), "400", true),
+            (Node::Double(400.), "400", true),
+            (Node::None, "", false),
+        ] {
+            let state = applied("target-peak", value.clone());
+            assert_eq!((&*state.text("target-peak"), state.is_on("target-peak")), (text, on), "{value:?}");
+        }
+        assert_eq!(applied("sub-delay", 0.5).number("sub-delay"), 0.5);
+        assert_eq!(State::default().number("sub-delay"), 0.);
     }
 
     #[test]

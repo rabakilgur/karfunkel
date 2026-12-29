@@ -295,7 +295,7 @@ impl Render for SeekBar {
             canvas(|_, _, _| {}, move |bounds, (), window, _| positions.paint(bounds, grow, accent, seekable, window));
         let this = cx.entity().downgrade();
         let area = drag_area("seek", 0., window, cx, move |position, phase, window, cx| {
-            let _ = this.update(cx, |bar, cx| bar.drag(position, phase, window, cx));
+            let _ = this.update(cx, |bar, cx| bar.drag(position.x, phase, window, cx));
         });
         let card = self.hover.zip(duration).map(|(position, duration)| self.card(position, duration, window, cx));
         div()

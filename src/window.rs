@@ -3,9 +3,9 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, Context, Entity, ExternalPaths, FocusHandle, MouseMoveEvent, Pixels, Point, Render, StyleRefinement,
-    Task, TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowOptions, black, canvas, div,
-    linear_color_stop, linear_gradient, prelude::*, px, size,
+    App, Bounds, Context, DisplayId, Entity, ExternalPaths, FocusHandle, MouseMoveEvent, Pixels, Point, Render, Size,
+    StyleRefinement, Task, TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowOptions, black,
+    canvas, div, linear_color_stop, linear_gradient, prelude::*, px, size,
 };
 use windows::Win32::{
     Foundation::HWND,
@@ -15,7 +15,7 @@ use windows::Win32::{
 use crate::{
     menus::{Anchor, Menu, Page, share, transcode},
     player::{Player, PlayerEvent},
-    startup, theme,
+    settings, startup, theme,
     video_layer::VideoLayer,
     widgets::{Blurs, Fade, pointer_inside, sheet::Sheet},
 };
@@ -30,6 +30,7 @@ mod sync;
 mod title_bar;
 pub mod toast;
 
+pub use controls::time_text;
 use seek_bar::SeekBar;
 use sync::Wanted;
 use toast::Toast;
@@ -37,10 +38,38 @@ use toast::Toast;
 /// How long mpv may take to shut down once the window is closed.
 const PATIENCE: Duration = Duration::from_secs(3);
 
+/// The smallest window whose controls are still usable.
+const SMALLEST: Size<Pixels> = size(px(400.), px(240.));
+
+/// Where the window was when it was closed, unless that place is gone together with its screen.
+fn last_place(cx: &App) -> (Option<DisplayId>, WindowBounds) {
+    let settings = settings::get(cx);
+    let displays: Vec<_> = cx.displays().iter().map(|display| (display.id(), display.visible_bounds())).collect();
+    let place = settings.window.and_then(|bounds| {
+        let (id, display) = displays.iter().find(|(_, display)| display.contains(&bounds.center()))?;
+        Some((Some(*id), reachable(bounds, *display)))
+    });
+    let (display, bounds) = place.unwrap_or_else(|| {
+        let bounds = settings.window.map_or(size(px(1120.), px(630.)), |bounds| bounds.size.max(&SMALLEST));
+        let room = cx.primary_display().map_or(bounds, |display| display.visible_bounds().size);
+        (None, Bounds::centered(None, bounds.min(&room), cx))
+    });
+    (display, if settings.maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) })
+}
+
+/// Moves and shrinks a window so that its title bar can be grabbed on this display.
+fn reachable(mut bounds: Bounds<Pixels>, display: Bounds<Pixels>) -> Bounds<Pixels> {
+    bounds.size = bounds.size.max(&SMALLEST).min(&display.size);
+    bounds.origin.y = bounds.origin.y.max(display.top());
+    bounds
+}
+
 pub fn open(player: Player, cx: &mut App) {
+    let (display_id, window_bounds) = last_place(cx);
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1120.), px(630.)), cx))),
-        window_min_size: Some(size(px(400.), px(240.))),
+        display_id,
+        window_bounds: Some(window_bounds),
+        window_min_size: Some(SMALLEST),
         titlebar: Some(TitlebarOptions {
             title: Some("Karfunkel".into()),
             appears_transparent: true,
@@ -123,8 +152,9 @@ impl PlayerWindow {
         window.focus(&focus, cx);
 
         cx.observe_in(player.entity(), window, |this, _, window, cx| this.player_changed(window, cx)).detach();
-        cx.subscribe_in(player.entity(), window, |this, _, event, _, cx| match event {
+        cx.subscribe_in(player.entity(), window, |this, _, event, window, cx| match event {
             PlayerEvent::Failed(message) => toast::show(message.clone(), cx),
+            PlayerEvent::Finished => this.close(window, cx),
             PlayerEvent::Closing => native::show(this.handle, SW_HIDE),
         })
         .detach();
@@ -307,8 +337,8 @@ impl Render for PlayerWindow {
             .track_focus(&self.focus)
             .map(|root| self.with_input(root, cx))
             .drag_over::<ExternalPaths>(|style: StyleRefinement, _, _, _| style.bg(theme::hover()))
-            .on_drop(cx.listener(|this, files: &ExternalPaths, _, _| {
-                this.player.open(files.paths().iter().map(|file| file.to_string_lossy().into_owned()).collect());
+            .on_drop(cx.listener(|this, files: &ExternalPaths, _, cx| {
+                this.player.open(files.paths().iter().map(|file| file.to_string_lossy().into_owned()).collect(), cx);
             }))
             // Everything painted after this collects its blurred areas, and the canvas at the end passes them on.
             .child(canvas(|_, _, _| {}, |_, (), _, cx| cx.default_global::<Blurs>().0.clear()).absolute())
@@ -345,5 +375,21 @@ impl Render for PlayerWindow {
                 )
                 .absolute(),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{bounds, point};
+
+    use super::*;
+
+    #[test]
+    fn title_bar_stays_on_the_display() {
+        let display = bounds(point(px(0.), px(0.)), size(px(1920.), px(1040.)));
+        let place = |x, y, width, height| bounds(point(px(x), px(y)), size(px(width), px(height)));
+        assert_eq!(reachable(place(100., 50., 800., 450.), display), place(100., 50., 800., 450.));
+        assert_eq!(reachable(place(-200., -60., 800., 450.), display), place(-200., 0., 800., 450.));
+        assert_eq!(reachable(place(0., 0., 5000., 20.), display), place(0., 0., 1920., 240.));
     }
 }
