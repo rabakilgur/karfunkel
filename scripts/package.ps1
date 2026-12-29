@@ -1,4 +1,4 @@
-# Builds dist/karfunkel-<version>-windows-x64.zip. -SkipBuild packages the release build that is already there.
+# Builds dist/karfunkel-<version>-windows-x64.zip, and karfunkel-<version>-setup.exe where Inno Setup 6.7 is installed. -SkipBuild packages the release build that is already there.
 param([switch]$SkipBuild)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
@@ -23,7 +23,8 @@ try {
     $dist = Join-Path $root 'dist'
     $stage = Join-Path $dist $name
     $zip = "$stage.zip"
-    foreach ($old in $stage, $zip) {
+    $setup = Join-Path $dist "karfunkel-$version-setup.exe"
+    foreach ($old in $stage, $zip, $setup) {
         if (Test-Path $old) { Remove-Item $old -Recurse -Force }
     }
     $licenses = (New-Item -ItemType Directory -Force (Join-Path $stage 'licenses')).FullName
@@ -84,6 +85,15 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
     & "$env:SystemRoot\System32\tar.exe" -a -cf $zip -C $dist $name
     if ($LASTEXITCODE) { throw 'Could not write the zip' }
     Write-Host ('{0}  {1:N1} MiB, {2} crates' -f $zip, ((Get-Item $zip).Length / 1MB), @($list).Count)
+
+    $inno = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+    if (Test-Path $inno) {
+        & $inno /Qp "/DVersion=$version" "/DStage=$stage" "/O$dist" "$PSScriptRoot\setup.iss" | Out-Host
+        if ($LASTEXITCODE) { throw 'Could not build the setup' }
+        Write-Host ('{0}  {1:N1} MiB' -f $setup, ((Get-Item $setup).Length / 1MB))
+    } else {
+        Write-Warning 'Inno Setup is missing, so there is no setup.'
+    }
 } finally {
     Pop-Location
 }

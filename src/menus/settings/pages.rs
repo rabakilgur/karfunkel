@@ -12,6 +12,7 @@ use crate::{
     menus::tracks::{LANGUAGES, language},
     settings::{self, Quality},
     theme,
+    update::updates,
     widgets::{Slider, back_row, choice_row, icon, segments, separator, swatches, switch},
 };
 
@@ -333,6 +334,7 @@ impl SettingsPanel {
 
     pub(super) fn about(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mpv = self.player.state(cx).text("mpv-version");
+        let (updates, button) = updates(cx).read(cx).describe(&self.player, cx);
         vec![
             option(
                 "Karfunkel",
@@ -340,6 +342,7 @@ impl SettingsPanel {
                 div().text_color(theme::muted()).child(env!("CARGO_PKG_VERSION")),
             )
             .into_any_element(),
+            option("Updates", updates, button).into_any_element(),
             option("Player", "", div().text_color(theme::muted()).child(mpv)).into_any_element(),
             link("Source code", "GitHub", icons::EXTERNAL, |_, _, cx| cx.open_url(REPOSITORY)),
             link("Third-party notices", "", icons::EXTERNAL, |_, _, cx| {

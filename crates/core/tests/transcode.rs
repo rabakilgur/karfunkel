@@ -10,7 +10,7 @@ use std::{
 
 use karfunkel_core::{
     ffmpeg,
-    transcode::{AudioCodec, Container, Job, Options, Progress, Quality, VideoCodec},
+    transcode::{AudioCodec, Container, Job, Options, Progress, Quality, VideoCodec, converting},
 };
 
 /// A directory of its own per test, removed afterwards.
@@ -362,6 +362,7 @@ fn cancelling_and_dropping_leave_nothing() {
 
     let (job, receiver) = start(options("cancelled.mkv"), 60.0);
     running(&receiver);
+    assert!(converting());
     job.cancel();
     assert_eq!(reports(&receiver).last(), Some(&Progress::Cancelled));
     assert_eq!(directory.entries(), ["long.mkv"]);

@@ -6,4 +6,5 @@ pub mod paths;
 pub mod share;
 pub mod thumbnails;
 pub mod transcode;
+pub mod update;
 pub mod upscaling;

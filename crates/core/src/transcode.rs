@@ -15,6 +15,14 @@ use std::{
 
 use anyhow::{Result, bail, ensure};
 
+use windows::{
+    Win32::{
+        Foundation::HANDLE,
+        System::Threading::{CreateMutexW, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE},
+    },
+    core::{Owned, PCWSTR, w},
+};
+
 use crate::ffmpeg;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -231,6 +239,20 @@ impl Quality {
     }
 }
 
+/// Exists while a conversion runs, in whichever window.
+const MARK: PCWSTR = w!(r"Local\Karfunkel is converting");
+
+fn mark() -> windows::core::Result<Owned<HANDLE>> {
+    // SAFETY: the name is a valid string, and the handle has one owner, which closes it.
+    unsafe { CreateMutexW(None, false, MARK).map(|mark| Owned::new(mark)) }
+}
+
+/// Whether any window of the app converts something.
+pub fn converting() -> bool {
+    // SAFETY: as above.
+    unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, MARK).map(|mark| Owned::new(mark)) }.is_ok()
+}
+
 /// A running conversion. Dropping it cancels.
 pub struct Job {
     shared: Arc<Mutex<Shared>>,
@@ -263,6 +285,7 @@ impl Job {
         let worker = thread::Builder::new().name("transcode".into()).spawn({
             let (shared, partial) = (shared.clone(), partial.clone());
             move || {
+                let _mark = mark();
                 let result = convert(&options, &partial, duration, &shared, &on_progress);
                 // There is only something to remove if the conversion did not succeed. ffmpeg has exited by now.
                 let _ = fs::remove_file(&partial);

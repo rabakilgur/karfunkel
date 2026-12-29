@@ -1,0 +1,97 @@
+; The installer. package.ps1 builds it: ISCC /DVersion=<version> /DStage=<folder with the program> /O<output folder> setup.iss
+;
+; Installs for the current user, so nothing asks for an administrator. Started again, also by the app's own update, it replaces the program without asking anything.
+
+#define Name "Karfunkel"
+#define Url "https://github.com/rabakilgur/karfunkel"
+#define Types "3g2 3gp aac ac3 aiff ape asf avi divx dts dv eac3 f4v flac flv m2t m2ts m4a m4b m4v mka mkv mov mp2 mp3 mp4 mpeg mpg mpv mts mxf oga ogg ogm ogv opus rm rmvb ts tta vob wav webm wma wmv wv y4m"
+
+[Setup]
+; Also the name of the registry key by which Windows and later versions find the installation, so it must never change.
+AppId={#Name}
+AppName={#Name}
+AppVersion={#Version}
+AppVerName={#Name}
+AppPublisher=Robin Uhl
+AppPublisherURL={#Url}
+AppUpdatesURL={#Url}/releases
+VersionInfoVersion={#Version}
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0.22000
+DefaultDirName={autopf}\{#Name}
+DisableProgramGroupPage=yes
+WizardStyle=modern dynamic windows11
+SetupIconFile=..\assets\icon\karfunkel.ico
+UninstallDisplayIcon={app}\karfunkel.exe
+OutputBaseFilename=karfunkel-{#Version}-setup
+Compression=lzma2/max
+SolidCompression=yes
+LZMAUseSeparateProcess=yes
+ChangesAssociations=yes
+; Open windows are closed. They save their position.
+CloseApplications=yes
+RestartApplications=no
+; Stopped halfway, an update would leave files of two versions.
+AllowCancelDuringInstall=no
+
+[Tasks]
+Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
+
+[InstallDelete]
+; What an older version brought along may be gone from this one.
+Type: filesandordirs; Name: "{app}\shaders"
+Type: filesandordirs; Name: "{app}\licenses"
+
+[Files]
+Source: "{#Stage}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
+
+[Icons]
+Name: "{autoprograms}\{#Name}"; Filename: "{app}\karfunkel.exe"
+Name: "{autodesktop}\{#Name}"; Filename: "{app}\karfunkel.exe"; Tasks: desktopicon
+
+[Registry]
+; "Open with", and the list of programs in Settings > Apps > Default apps.
+Root: HKCU; Subkey: "Software\Classes\{#Name}.Media"; ValueType: string; ValueData: "Media file"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\{#Name}.Media\DefaultIcon"; ValueType: string; ValueData: """{app}\karfunkel.exe"",0"
+Root: HKCU; Subkey: "Software\Classes\{#Name}.Media\shell\open\command"; ValueType: string; ValueData: """{app}\karfunkel.exe"" ""%1"""
+Root: HKCU; Subkey: "Software\{#Name}"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\{#Name}\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#Name}"
+Root: HKCU; Subkey: "Software\{#Name}\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "A small video player"
+Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#Name}"; ValueData: "Software\{#Name}\Capabilities"; Flags: uninsdeletevalue
+#define Rest Types + " "
+#define Type
+#sub RegisterType
+  #expr Type = Copy(Rest, 1, Pos(" ", Rest) - 1)
+  #expr Rest = Copy(Rest, Pos(" ", Rest) + 1)
+Root: HKCU; Subkey: "Software\Classes\.{#Type}"; Flags: uninsdeletekeyifempty
+Root: HKCU; Subkey: "Software\Classes\.{#Type}\OpenWithProgids"; ValueType: string; ValueName: "{#Name}.Media"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: HKCU; Subkey: "Software\{#Name}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".{#Type}"; ValueData: "{#Name}.Media"
+#endsub
+#for {0; Len(Rest) > 0; 0} RegisterType
+
+[Run]
+Filename: "{app}\karfunkel.exe"; Description: "{cm:LaunchProgram,{#Name}}"; Flags: nowait postinstall skipifsilent
+; After an update. /VERYSILENT is for scripts, which want no window.
+Filename: "{app}\karfunkel.exe"; Flags: nowait skipifnotsilent; Check: not VerySilent
+
+[Code]
+var
+  Update: Boolean;
+
+function InitializeSetup: Boolean;
+begin
+  Update := RegKeyExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#Name}_is1');
+  Result := True;
+end;
+
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := Update and (PageID <> wpFinished);
+end;
+
+function VerySilent: Boolean;
+begin
+  Result := Pos('/VERYSILENT', Uppercase(GetCmdTail)) > 0;
+end;

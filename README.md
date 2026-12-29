@@ -18,11 +18,12 @@ A small video player for Windows 11, built on [mpv](https://mpv.io). It plays wh
 
 Karfunkel runs on 64-bit Windows 11.
 
-1. Download `karfunkel-<version>-windows-x64.zip` from the [releases](https://github.com/rabakilgur/karfunkel/releases).
-2. Unzip it anywhere.
-3. Start `karfunkel.exe`, then drop a video on the window. You can also pass files on the command line or use "Open with".
+1. Download `karfunkel-<version>-setup.exe` from the [releases](https://github.com/rabakilgur/karfunkel/releases/latest) and run it. It installs for you alone and needs no administrator.
+2. Start Karfunkel, then drop a video on the window. You can also pass files on the command line or use "Open with".
 
-There is no installer. The program is not code-signed, so Windows may warn you the first time you start it.
+The program is not code-signed, so Windows may warn you about the download.
+
+Settings > About shows when there is a newer version and installs it. Karfunkel asks GitHub for it whenever you open the settings, and at no other time. If you would rather not install anything, unzip `karfunkel-<version>-windows-x64.zip` anywhere and start `karfunkel.exe`. That copy only links to newer versions.
 
 ## Keyboard shortcuts
 
@@ -74,7 +75,7 @@ git clone https://github.com/rabakilgur/karfunkel
 cd karfunkel
 .\scripts\fetch-runtime.ps1   # downloads libmpv and ffmpeg
 cargo run --release
-.\scripts\package.ps1         # builds the zip in dist\
+.\scripts\package.ps1         # builds the zip in dist\, and the setup if Inno Setup 6.7 is installed
 ```
 
 ## Licence and credits

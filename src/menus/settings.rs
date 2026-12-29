@@ -8,6 +8,7 @@ use crate::{
     icons,
     player::Player,
     theme,
+    update::{Updates, updates},
     widgets::{icon, scroll_bar, sheet},
 };
 
@@ -21,6 +22,9 @@ pub fn open(player: &Player, window: &mut Window, cx: &mut App) {
     let panel = cx.new(|cx| {
         // mpv's properties change without this view knowing.
         cx.observe(player.entity(), |_, _, cx| cx.notify()).detach();
+        let updates = updates(cx).clone();
+        cx.observe(&updates, |_, _, cx| cx.notify()).detach();
+        updates.update(cx, Updates::look);
         SettingsPanel { player, category: Category::Playback, choosing: None, scroll: ScrollHandle::new() }
     });
     sheet::open("Settings", px(640.), Some(px(480.)), panel, window, cx);
@@ -57,6 +61,7 @@ impl Render for SettingsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let names = window.viewport_size().width >= px(ROOM_FOR_NAMES);
         let accent = theme::accent(cx);
+        let found = updates(cx).read(cx).found();
         let categories = CATEGORIES.map(|(category, glyph, name)| {
             let selected = category == self.category;
             div()
@@ -88,6 +93,9 @@ impl Render for SettingsPanel {
                 }))
                 .child(icon(glyph, 16.))
                 .when(names, |tab| tab.child(name))
+                .when(found && category == Category::About, |tab| {
+                    tab.child(div().absolute().top(px(7.)).left(px(25.)).size(px(7.)).rounded_full().bg(accent))
+                })
         });
         let options = match (self.choosing, self.category) {
             (Some((title, property)), _) => self.languages(title, property, cx),

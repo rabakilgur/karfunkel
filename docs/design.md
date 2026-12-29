@@ -32,6 +32,12 @@ Only the current file is reachable, over plain HTTP and without a password. File
 
 ffmpeg writes to a temporary file beside the target and renames it at the end, so a cancelled or failed conversion leaves nothing behind and an existing file is never overwritten. All ffmpeg processes belong to a job object that Windows ends together with the app.
 
+## Updates
+
+Opening the settings asks GitHub for `karfunkel-update.txt` of the latest release: its version, the size and hash of its setup, and a signature. The private key is on the maintainer's computer only, so nobody who takes over the GitHub account can send out an update. The app downloads the setup, compares it with the signed hash, closes, and starts the setup, which shows its progress and starts the new version.
+
+For a release, push the tag `v<version>`, wait for the draft, run `scripts/sign-update.ps1 -Version <version>` and publish the draft.
+
 ## Settings
 
 `%APPDATA%\Karfunkel\settings.json` holds what was changed in the app. It is applied on top of the user's `mpv.conf` in the same folder, and anything untouched there stays as `mpv.conf` says.

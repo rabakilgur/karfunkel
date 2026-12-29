@@ -6,6 +6,7 @@ mod player;
 mod settings;
 mod startup;
 mod theme;
+mod update;
 mod video_layer;
 mod widgets;
 mod window;
@@ -20,6 +21,8 @@ fn main() {
     gpui_platform::application().run(move |cx| {
         settings::init(settings, cx);
         theme::init(cx);
+        update::init(cx);
         window::open(player::Player::new(link, cx), cx);
     });
+    update::finish();
 }
