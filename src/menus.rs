@@ -198,7 +198,7 @@ impl Render for Menu {
         let window_size = window.viewport_size();
         let below = theme::CONTROL_ROW + theme::SEEK_BAR + px(4.);
         // The blur only reaches the video, so controls would show through a popover on top of them.
-        let below = if self.player.state(cx).idle { px(8.) } else { below };
+        let below = if self.player.state(cx).idle { theme::CONTROL_ROW + px(4.) } else { below };
         let room = window_size.height - below - theme::TITLE_BAR - px(4.);
         let target = self.height.as_ref().map(|height| px(height.target()).min(room));
         let height = self.height.as_mut().map(|height| px(height.value(window, cx)).min(room));

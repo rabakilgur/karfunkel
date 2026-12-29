@@ -344,7 +344,7 @@ impl Render for PlayerWindow {
             .child(canvas(|_, _, _| {}, |_, (), _, cx| cx.default_global::<Blurs>().0.clear()).absolute())
             .when(!idle && !video && !started, |root| root.bg(black()))
             .when(!idle && !video && started, |root| root.child(self.audio_screen(cx)))
-            .when(idle, |root| root.child(self.idle_screen(cx)))
+            .when(idle, |root| root.child(self.idle_screen(cx)).child(self.idle_controls(window, cx)))
             .when(buffering, |root| root.child(self.buffering(video)))
             .when(shown && !idle && uncovered > 0., |root| {
                 root.child(div().absolute().inset_0().opacity(opacity * uncovered).child(self.controls(window, cx)))

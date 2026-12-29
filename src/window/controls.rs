@@ -87,14 +87,7 @@ impl PlayerWindow {
                             .child(self.menu_button(4, icons::SUBTITLES, "Subtitles", menus::subtitles, window, cx))
                             .child(self.menu_button(3, icons::AUDIO, "Audio", menus::audio, window, cx))
                             .child(self.menu_button(2, icons::PICTURE, "Picture", menus::picture, window, cx))
-                            .child({
-                                let progress = transcode::converter(cx).read(cx).progress();
-                                let sharing = share::sharing(cx).read(cx).on();
-                                div()
-                                    .relative()
-                                    .child(self.menu_button(1, icons::MENU, "Menu", menus::main, window, cx))
-                                    .child(badge(progress, sharing, cx))
-                            })
+                            .child(self.main_menu_button(1, window, cx))
                             .child({
                                 let (glyph, label) = if fullscreen {
                                     (icons::LEAVE_FULLSCREEN, "Leave fullscreen")
@@ -107,6 +100,29 @@ impl PlayerWindow {
                             }),
                     ),
             )
+            .into_any_element()
+    }
+
+    /// The gear, which also shows a running conversion and sharing.
+    fn main_menu_button(&self, index: usize, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let progress = transcode::converter(cx).read(cx).progress();
+        let sharing = share::sharing(cx).read(cx).on();
+        div()
+            .relative()
+            .child(self.menu_button(index, icons::MENU, "Menu", menus::main, window, cx))
+            .child(badge(progress, sharing, cx))
+    }
+
+    /// All there is without a file: the gear in the corner.
+    pub(super) fn idle_controls(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .absolute()
+            .bottom_0()
+            .right_0()
+            .h(theme::CONTROL_ROW)
+            .px(px(PADDING))
+            .occlude()
+            .child(self.main_menu_button(0, window, cx))
             .into_any_element()
     }
 
