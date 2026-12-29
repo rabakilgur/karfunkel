@@ -13,7 +13,7 @@ index 6b61ce7..eec9300 100644
          {
              p->before_start = *frame;
 diff --git a/video/filter/vf_rife.c b/video/filter/vf_rife.c
-index 051b659..9a8f1f7 100644
+index 051b659..49f0d0f 100644
 --- a/video/filter/vf_rife.c
 +++ b/video/filter/vf_rife.c
 @@ -282,13 +282,30 @@ static rife_output output_of(struct priv *p, struct mp_image *img)
@@ -84,3 +84,70 @@ index 051b659..9a8f1f7 100644
          keep(p, p->r, p->gpu, &p->video);
      p->r = NULL;
      p->video = (rife_video){0};
+@@ -1173,7 +1181,7 @@ static bool change(struct priv *p, const char *what, const char *to)
+         return p->off || !strcmp(to, "yes");
+     }
+     if (!strcmp(what, "level")) {
+-        if (p->lib.find_level(NULL, to).level < 0)
++        if (!p->lib.find_level || p->lib.find_level(NULL, to).level < 0)
+             return false;
+         talloc_replace(p, p->wanted, to);
+         return true;
+@@ -1276,7 +1284,7 @@ static bool load_library(struct priv *p)
+ {
+     void *h = dlopen(p->opts->library, RTLD_NOW | RTLD_LOCAL);
+     if (!h) {
+-        MP_ERR(p, "%s\n", dlerror());
++        MP_ERR(p, "%s: %s\n", mp_basename(p->opts->library), dlerror());
+         return false;
+     }
+     struct rife_lib l;
+@@ -1321,6 +1329,22 @@ static char *key_of(struct priv *p)
+                            p->opts->gpu, p->opts->network_lines, p->opts->gpu_mhz);
+ }
+ 
++// Whether everything is there that the options name
++static bool complete(struct priv *p)
++{
++    if (!p->model) {
++        MP_ERR(p, "no model file is given\n");
++        return false;
++    }
++    if (!load_library(p))
++        return false;
++    if (p->lib.find_level(NULL, p->wanted).level < 0) {
++        MP_ERR(p, "%s\n", p->lib.error());
++        return false;
++    }
++    return true;
++}
++
+ static struct mp_filter *vf_rife_create(struct mp_filter *parent, void *options)
+ {
+     struct mp_filter *f = mp_filter_create(parent, &vf_rife_filter);
+@@ -1354,7 +1378,7 @@ static struct mp_filter *vf_rife_create(struct mp_filter *parent, void *options)
+     p->max_in = p->frames.fns->of_decoder ? 1 : MAX_IN;
+     p->max_out = p->frames.fns->of_decoder ? 5 : MAX_OUT;
+     p->frames.priv = talloc_zero_size(p, p->frames.fns->priv_size);
+-    p->in_pin = p->frames.fns->init(&p->frames);
++    p->in_pin = complete(p) ? p->frames.fns->init(&p->frames) : NULL;
+     if (!p->in_pin) { // the video must not go away with the new frames
+         MP_WARN(p, "no new frames\n");
+         p->in_pin = f->ppins[0];
+@@ -1362,16 +1386,6 @@ static struct mp_filter *vf_rife_create(struct mp_filter *parent, void *options)
+         p->state = FAILED;
+         return f;
+     }
+-    if (!p->model) {
+-        MP_ERR(p, "no model file is given\n");
+-        goto fail;
+-    }
+-    if (!load_library(p))
+-        goto fail;
+-    if (p->lib.find_level(NULL, p->wanted).level < 0) {
+-        MP_ERR(p, "%s\n", p->lib.error());
+-        goto fail;
+-    }
+     p->key = key_of(p);
+     while (!p->frames.fns->of_decoder && p->num_threads < THREADS &&
+            !mp_thread_create(&p->threads[p->num_threads], computer, p))

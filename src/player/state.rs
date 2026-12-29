@@ -38,6 +38,7 @@ pub const OBSERVED: &[&str] = &[
     "window-maximized",
     "window-minimized",
     "display-swapchain",
+    "display-fps-override",
     // For the menus and the settings.
     "ab-loop-a",
     "ab-loop-b",

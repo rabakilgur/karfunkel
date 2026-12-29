@@ -13,7 +13,7 @@ use anyhow::{Context as _, Result, anyhow};
 use async_channel::{Receiver, Sender};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Task};
 use karfunkel_core::{
-    interpolation::{self, Interpolation},
+    interpolation,
     mpv::{self, EndReason, Event, Mpv, Node},
     paths,
 };
@@ -475,9 +475,6 @@ fn run(link: &Link, settings: &Settings, updates: &Sender<Update>) {
                     "mpv can't start with your mpv.conf, so it was ignored".into(),
                 )));
             }
-            if settings.interpolation != Interpolation::Off && !interpolation::installed() {
-                send(Update::Event(PlayerEvent::NotSmooth("rife.dll is missing".into())));
-            }
             Arc::new(mpv)
         }
         Err(error) => {
@@ -519,7 +516,7 @@ fn run(link: &Link, settings: &Settings, updates: &Sender<Update>) {
                 // mpv does not report the property when it only sets up its output again.
                 send_swap_chain();
                 // Filters start anew with every video.
-                interpolation::follow_speed(&mpv);
+                interpolation::follow(&mpv);
             }
             Event::Property { name, value } => {
                 // By itself, mpv would end now unless told otherwise. The window does that, as it may have to ask first.
@@ -545,8 +542,8 @@ fn run(link: &Link, settings: &Settings, updates: &Sender<Update>) {
                     "time-pos" => shows(&value, &link.time, &mut sent_time),
                     // Local files have nothing to show here, and must not cost a redraw.
                     "demuxer-cache-time" => shows(&value, &link.buffered, &mut sent_buffered) && network,
-                    "speed" => {
-                        interpolation::follow_speed(&mpv);
+                    "speed" | "display-fps-override" => {
+                        interpolation::follow(&mpv);
                         true
                     }
                     "demuxer-via-network" => {

@@ -14,7 +14,7 @@ use std::{
 
 use gpui::{App, Bounds, Global, Pixels};
 use karfunkel_core::{
-    interpolation::{self, Interpolation},
+    interpolation::Interpolation,
     mpv::Node,
     paths,
     upscaling::{Upscaler, Upscaling},
@@ -205,7 +205,7 @@ impl Settings {
     /// The mpv commands to run at the start.
     pub fn commands(&self) -> Vec<Vec<String>> {
         let mut commands = Vec::new();
-        if self.interpolation != Interpolation::Off && interpolation::installed() {
+        if self.interpolation != Interpolation::Off {
             commands.push(self.interpolation.command());
         }
         if self.even_loudness {

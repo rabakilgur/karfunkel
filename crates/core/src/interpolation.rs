@@ -10,21 +10,22 @@ use crate::{
 };
 
 const LABEL: &str = "@karfunkel-rife";
-const LIBRARY: &str = "rife.dll";
 
-/// Whether the library is there. Antivirus programs like to take away what they don't know, and mpv shows no video at all with a filter that it can't make.
-pub fn installed() -> bool {
-    runtime_dir().join(LIBRARY).exists()
-}
+/// The filter's names for what it has to know, and mpv's properties that hold it.
+const FOLLOWED: [(&str, &str); 2] = [("speed", "speed"), ("display", "display-fps-override")];
 
-/// Tells the filter, if there is one, how fast the video plays. Otherwise it makes as many frames as for normal speed, and mpv throws away what is too much.
-pub fn follow_speed(mpv: &Mpv) {
+/// Tells the filter, if there is one, how fast the video and the screen are. By itself it makes frames for normal speed and 60 Hz.
+pub fn follow(mpv: &Mpv) {
     let label = &LABEL[1..];
-    let speed = mpv.get("speed").as_f64().unwrap_or(1.);
-    if mpv.get(&format!("vf-metadata/{label}")) != Node::None
-        && let Err(error) = mpv.command_async(&["vf-command", label, "speed", &speed.to_string()])
-    {
-        log::warn!("{error:#}");
+    if mpv.get(&format!("vf-metadata/{label}")) == Node::None {
+        return;
+    }
+    for (name, property) in FOLLOWED {
+        if let Some(value) = mpv.get(property).as_f64()
+            && let Err(error) = mpv.command_async(&["vf-command", label, name, &value.to_string()])
+        {
+            log::warn!("{error:#}");
+        }
     }
 }
 
@@ -52,7 +53,7 @@ impl Interpolation {
             log::warn!("no cache in {}: {error}", cache.display());
         }
         let files = [
-            ("library", runtime_dir().join(LIBRARY)),
+            ("library", runtime_dir().join("rife.dll")),
             ("model", runtime_dir().join("rife-4.25.lite-exits.gguf")),
             ("cache", cache),
         ];
