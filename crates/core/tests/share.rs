@@ -463,6 +463,25 @@ fn unusual_files_are_transcoded() {
 }
 
 #[test]
+fn files_of_a_single_segment_are_transcoded() {
+    let directory = Directory::new("short");
+    for (name, arguments) in [
+        ("video.mkv", "testsrc2=s=640x360:r=25:d=2.4 -c:v ffv1"),
+        ("sound.flac", "sine=440:r=48000:d=2.4 -c:a flac"),
+        ("blink.mkv", "testsrc2=s=640x360:r=25:d=0.2 -c:v ffv1"),
+    ] {
+        let duration = if name == "blink.mkv" { 0.2 } else { 2.4 };
+        let share = Share::start_at(media(&directory.clip(name, arguments), duration), LOCAL).unwrap();
+        let live = live_url(&share);
+        assert_eq!(get(&share, &format!("{live}1.ts"), "").status, 404);
+        let segment = get(&share, &format!("{live}0.ts"), "");
+        assert_eq!(segment.status, 200, "{name}");
+        let times = packet_times(&directory.file("segment.ts", &segment.body));
+        assert!((times[&0].last().unwrap() - duration).abs() < 0.07, "{name}: {times:?}");
+    }
+}
+
+#[test]
 fn hdr_becomes_sdr_with_a_similar_white() {
     let directory = Directory::new("hdr");
     // The 10-bit values are a white of 203 nits, as in menus and subtitles.

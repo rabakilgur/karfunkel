@@ -258,8 +258,8 @@ impl Live {
         let from = start(first).saturating_sub(MARGIN);
         let is_last = end == self.segments;
         let to = if is_last { (self.media.duration * 1000.0) as u64 } else { start(end) + MARGIN };
-        // The run-up and the overhang become files of their own, which nobody asks for.
-        let cuts = first.max(1)..if is_last { end } else { end + 1 };
+        // The run-up and the overhang become files of their own, which nobody asks for. After the last segment comes a cut past the end of the file, because ffmpeg refuses an empty list.
+        let cuts = (first.max(1)..end).chain([if is_last { end + 1 } else { end }]);
         let list = |offset: u64| cuts.clone().map(|cut| time(start(cut) - offset)).collect::<Vec<_>>().join(",");
 
         // Transport streams have no index of their keyframes, so ffmpeg has to start looking earlier.
