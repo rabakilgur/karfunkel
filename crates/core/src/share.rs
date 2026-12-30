@@ -14,6 +14,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, SocketAddrV4, TcpListener, ToSocketAddrs, UdpSocket},
     os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
+    process,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     thread::{self, JoinHandle},
     time::{SystemTime, UNIX_EPOCH},
@@ -112,7 +113,8 @@ impl Share {
         let address = SocketAddrV4::new(*address.ip(), listener.local_addr()?.port());
 
         delete_leftovers();
-        let directory = env::temp_dir().join(format!("{DIRECTORY_PREFIX}{}", unique_number()));
+        // Other processes may start in the same millisecond.
+        let directory = env::temp_dir().join(format!("{DIRECTORY_PREFIX}{}-{}", process::id(), unique_number()));
         fs::create_dir(&directory).context("Cannot create a directory for temporary files")?;
         let lock = OpenOptions::new().write(true).create_new(true).share_mode(0).open(directory.join("lock"))?;
 
@@ -536,7 +538,7 @@ mod tests {
 
     #[test]
     fn deletes_its_files_and_those_of_a_crash() {
-        let leftover = env::temp_dir().join(format!("{DIRECTORY_PREFIX}0"));
+        let leftover = env::temp_dir().join(format!("{DIRECTORY_PREFIX}{}-0", process::id()));
         fs::create_dir_all(leftover.join("1")).unwrap();
         fs::write(leftover.join("lock"), "").unwrap();
         // A file that cannot be deleted yet, as while a virus scanner reads it, is left for the next start.
@@ -546,7 +548,7 @@ mod tests {
         delete_leftovers();
         assert!(leftover.join("lock").exists() && !leftover.join("2.vtt").exists());
         drop(busy);
-        let clip = env::temp_dir().join(format!("karfunkel-test-files-{}.mkv", std::process::id()));
+        let clip = env::temp_dir().join(format!("karfunkel-test-files-{}.mkv", process::id()));
         let mut command = crate::ffmpeg::command();
         command.args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=d=20", "-c:v", "mpeg4"]).arg(&clip);
         assert!(command.status().unwrap().success());
