@@ -13,7 +13,7 @@ use std::{
 
 use karfunkel_core::{
     ffmpeg,
-    share::{Media, Share},
+    share::{Answer, Media, Offer, Share, Subtitle},
 };
 
 const LOCAL: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0);
@@ -86,9 +86,32 @@ impl Client {
         (status, headers.map(|(name, value)| (name.to_lowercase(), value.to_owned())).collect())
     }
 
+    fn receive_chunks(&mut self) -> Vec<u8> {
+        let mut body = Vec::new();
+        loop {
+            let mut length = Vec::new();
+            while !length.ends_with(b"\r\n") {
+                let mut byte = [0];
+                self.0.read_exact(&mut byte).unwrap();
+                length.push(byte[0]);
+            }
+            let length = usize::from_str_radix(str::from_utf8(&length).unwrap().trim(), 16).unwrap();
+            let mut chunk = vec![0; length + 2];
+            self.0.read_exact(&mut chunk).unwrap();
+            assert!(chunk.ends_with(b"\r\n"));
+            if length == 0 {
+                return body;
+            }
+            body.extend_from_slice(&chunk[..length]);
+        }
+    }
+
     fn request(&mut self, method: &str, path: &str, headers: &str) -> Response {
         self.send(method, path, headers);
         let (status, headers) = self.receive_head();
+        if headers.get("transfer-encoding").is_some_and(|encoding| encoding == "chunked") {
+            return Response { status, headers, body: self.receive_chunks() };
+        }
         let length = if method == "HEAD" { 0 } else { headers["content-length"].parse().unwrap() };
         let mut body = vec![0; length];
         self.0.read_exact(&mut body).unwrap();
@@ -114,9 +137,10 @@ fn file_url(share: &Share) -> String {
 
 /// The address of the live version without `index.m3u8`.
 fn live_url(share: &Share) -> String {
-    let page = page(share);
-    let start = page.find("/live/").unwrap();
-    page[start..].split("index.m3u8").next().unwrap().to_owned()
+    let url = share.stream(None, None).unwrap();
+    // The page builds the same address.
+    assert!(page(share).contains(url.strip_suffix("original/index.m3u8").unwrap()));
+    url.strip_suffix("index.m3u8").unwrap().to_owned()
 }
 
 fn media(path: &Path, duration: f64) -> Media {
@@ -170,7 +194,7 @@ fn decode(file: &Path, arguments: &str) -> Vec<u8> {
 fn serves_the_file_with_ranges() {
     let directory = Directory::new("ranges");
     let content = noise(3_000_000);
-    let share = Share::start_at(media(&directory.file("clip.mp4", &content), 10.0), LOCAL).unwrap();
+    let share = Share::start_at(media(&directory.file("clip.mp4", &content), 10.0), Offer::default(), LOCAL).unwrap();
     let url = file_url(&share);
     let size = content.len();
 
@@ -205,7 +229,7 @@ fn serves_the_file_with_ranges() {
 fn viewers_do_not_block_each_other() {
     let directory = Directory::new("parallel");
     let content = noise(30_000_000);
-    let share = Share::start_at(media(&directory.file("clip.mp4", &content), 10.0), LOCAL).unwrap();
+    let share = Share::start_at(media(&directory.file("clip.mp4", &content), 10.0), Offer::default(), LOCAL).unwrap();
     let url = file_url(&share);
 
     // The first ones send nothing, and the last one accepts nothing.
@@ -228,7 +252,7 @@ fn nothing_else_is_reachable() {
     let directory = Directory::new("paths");
     let path = directory.file("clip.mp4", b"clip");
     directory.file("secret.txt", b"secret");
-    let share = Share::start_at(media(&path, 10.0), LOCAL).unwrap();
+    let share = Share::start_at(media(&path, 10.0), Offer::default(), LOCAL).unwrap();
     let file = file_url(&share);
     let (folder, live) = (file.strip_suffix("clip.mp4").unwrap(), live_url(&share));
 
@@ -260,7 +284,7 @@ fn nothing_else_is_reachable() {
 #[test]
 fn foreign_names_get_nothing() {
     let directory = Directory::new("hosts");
-    let share = Share::start_at(media(&directory.file("clip.mp4", b"clip"), 10.0), LOCAL).unwrap();
+    let share = Share::start_at(media(&directory.file("clip.mp4", b"clip"), 10.0), Offer::default(), LOCAL).unwrap();
     let file = file_url(&share);
     let computer = std::env::var("COMPUTERNAME").unwrap();
     let own = ["192.168.1.10".into(), "[fe80::1]:80".into(), "localhost:8080".into(), computer.to_lowercase()];
@@ -276,10 +300,10 @@ fn foreign_names_get_nothing() {
 #[test]
 fn broken_requests_end_the_connection() {
     let directory = Directory::new("broken");
-    let share = Share::start_at(media(&directory.file("clip.mp4", b"clip"), 10.0), LOCAL).unwrap();
+    let share = Share::start_at(media(&directory.file("clip.mp4", b"clip"), 10.0), Offer::default(), LOCAL).unwrap();
     let endless = format!("GET / HTTP/1.1\r\nX: {}", "x".repeat(100_000));
     for request in
-        ["\r\n\r\n", "POST / HTTP/1.1\r\n\r\n", "\u{16}\u{3}\u{1}\r\n\r\n", "GET /% HTTP/1.1\r\n\r\n", &endless]
+        ["\r\n\r\n", "PUT / HTTP/1.1\r\n\r\n", "\u{16}\u{3}\u{1}\r\n\r\n", "GET /% HTTP/1.1\r\n\r\n", &endless]
     {
         let mut client = Client::new(&share);
         let _ = client.0.write_all(request.as_bytes());
@@ -292,7 +316,7 @@ fn broken_requests_end_the_connection() {
 fn connections_end_while_ffmpeg_is_running() {
     let directory = Directory::new("inherited");
     let path = directory.file("clip.mp4", &noise(30_000_000));
-    let share = Share::start_at(media(&path, 10.0), LOCAL).unwrap();
+    let share = Share::start_at(media(&path, 10.0), Offer::default(), LOCAL).unwrap();
     let url = file_url(&share);
     let mut client = Client::new(&share);
     client.send("GET", &url, "");
@@ -316,15 +340,15 @@ fn a_taken_port_is_named() {
     let (listener, port) =
         (20000..).find_map(|port| Some((TcpListener::bind((Ipv4Addr::LOCALHOST, port)).ok()?, port))).unwrap();
     let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
-    let error = Share::start_at(Media::default(), address).err().unwrap().to_string();
+    let error = Share::start_at(Media::default(), Offer::default(), address).err().unwrap().to_string();
     assert!(error.contains(&port.to_string()), "{error}");
     drop(listener);
 
-    let share = Share::start_at(Media::default(), address).unwrap();
+    let share = Share::start_at(Media::default(), Offer::default(), address).unwrap();
     assert_eq!(share.urls(), [format!("http://127.0.0.1:{port}/")]);
     drop(share);
     // The port is free at once.
-    Share::start_at(Media::default(), address).unwrap();
+    Share::start_at(Media::default(), Offer::default(), address).unwrap();
 }
 
 #[test]
@@ -332,7 +356,7 @@ fn copes_with_any_name_and_a_missing_duration() {
     let directory = Directory::new("names");
     let name = "Größe [1] #%20 & {{sources}} 😀.mp4";
     let path = directory.file(name, b"clip");
-    let share = Share::start_at(media(&path, 0.0), LOCAL).unwrap();
+    let share = Share::start_at(media(&path, 0.0), Offer::default(), LOCAL).unwrap();
     let html = page(&share);
     assert!(html.contains("<title>Größe [1] #%20 &amp; {{sources}} 😀.mp4</title>"), "{html}");
     assert!(!html.contains("/live/"));
@@ -340,7 +364,7 @@ fn copes_with_any_name_and_a_missing_duration() {
     assert!(html.contains(&format!("\"{url}\"")));
     assert!(get(&share, &url, "").body == b"clip");
     for duration in [f64::NAN, f64::INFINITY, -1.0, 1e300] {
-        share.set_media(media(&path, duration));
+        share.set_media(media(&path, duration), Offer::default());
         page(&share);
     }
 }
@@ -360,7 +384,7 @@ fn transcodes_live_and_the_segments_fit_together() {
         audio_stream: Some(1),
         ..media(&path, 100.0)
     };
-    let share = Share::start_at(media.clone(), LOCAL).unwrap();
+    let share = Share::start_at(media.clone(), Offer::default(), LOCAL).unwrap();
     let live = live_url(&share);
     let playlist = String::from_utf8(get(&share, &format!("{live}index.m3u8"), "").body).unwrap();
     assert_eq!(playlist.matches("#EXTINF").count(), 52);
@@ -400,7 +424,7 @@ fn transcodes_live_and_the_segments_fit_together() {
     }
 
     // The sound is the same as from a single process.
-    share.set_media(media);
+    share.set_media(media, Offer::default());
     let live = live_url(&share);
     let single: Vec<_> = last.map(|index| load(&live, index)).collect();
     let [separate, single] = [separate, single].map(|segments| {
@@ -427,7 +451,7 @@ fn processes_end_with_their_file() {
     };
     let (first, second) = (film("first-film.mkv"), film("second-film.mkv"));
     assert_eq!(processes("-film"), 0);
-    let share = Share::start_at(media(&first, 60.0), LOCAL).unwrap();
+    let share = Share::start_at(media(&first, 60.0), Offer::default(), LOCAL).unwrap();
     let (old, old_file) = (live_url(&share), file_url(&share));
     assert_eq!(get(&share, &format!("{old}0.ts"), "").status, 200);
     assert_eq!(processes("first-film"), 1);
@@ -438,7 +462,7 @@ fn processes_end_with_their_file() {
     assert_eq!(download.receive_head().0, 200);
     let mut waiting = Client::new(&share);
     waiting.send("GET", &format!("{old}25.ts"), "");
-    share.set_media(media(&second, 60.0));
+    share.set_media(media(&second, 60.0), Offer::default());
     assert_eq!(processes("first-film"), 0);
     let mut rest = Vec::new();
     let _ = download.0.read_to_end(&mut rest);
@@ -472,7 +496,12 @@ fn unusual_files_are_transcoded() {
             let directory = &directory;
             scope.spawn(move || {
                 let path = directory.clip(name, arguments);
-                let share = Share::start_at(Media { container: container.into(), ..media(&path, 6.0) }, LOCAL).unwrap();
+                let share = Share::start_at(
+                    Media { container: container.into(), ..media(&path, 6.0) },
+                    Offer::default(),
+                    LOCAL,
+                )
+                .unwrap();
                 let live = live_url(&share);
                 for index in [2, 0] {
                     let segment = get(&share, &format!("{live}{index}.ts"), "");
@@ -497,7 +526,8 @@ fn files_of_a_single_segment_are_transcoded() {
         ("blink.mkv", "testsrc2=s=640x360:r=25:d=0.2 -c:v ffv1"),
     ] {
         let duration = if name == "blink.mkv" { 0.2 } else { 2.4 };
-        let share = Share::start_at(media(&directory.clip(name, arguments), duration), LOCAL).unwrap();
+        let share =
+            Share::start_at(media(&directory.clip(name, arguments), duration), Offer::default(), LOCAL).unwrap();
         let live = live_url(&share);
         assert_eq!(get(&share, &format!("{live}1.ts"), "").status, 404);
         let segment = get(&share, &format!("{live}0.ts"), "");
@@ -519,7 +549,8 @@ fn hdr_becomes_sdr_with_a_similar_white() {
                  setparams=color_primaries=bt2020:color_trc={name}:colorspace=bt2020nc -c:v ffv1"
             ),
         );
-        let share = Share::start_at(Media { transfer: transfer.into(), ..media(&path, 4.0) }, LOCAL).unwrap();
+        let share =
+            Share::start_at(Media { transfer: transfer.into(), ..media(&path, 4.0) }, Offer::default(), LOCAL).unwrap();
         let segment = get(&share, &format!("{}0.ts", live_url(&share)), "").body;
         let file = directory.file(&format!("{transfer}.ts"), &segment);
         assert!(describe(&file).contains("bt709"), "{}", describe(&file));
@@ -531,8 +562,222 @@ fn hdr_becomes_sdr_with_a_similar_white() {
 #[test]
 fn a_damaged_file_leaves_the_server_running() {
     let directory = Directory::new("damaged");
-    let share = Share::start_at(media(&directory.file("damaged.mkv", &noise(100_000)), 60.0), LOCAL).unwrap();
+    let share =
+        Share::start_at(media(&directory.file("damaged.mkv", &noise(100_000)), 60.0), Offer::default(), LOCAL).unwrap();
     let live = live_url(&share);
     assert_eq!(get(&share, &format!("{live}3.ts"), "").status, 404);
     page(&share);
+}
+
+fn subtitle(stream: i64, codec: &str) -> Subtitle {
+    Subtitle { stream, codec: codec.into(), ..Subtitle::default() }
+}
+
+#[test]
+fn text_subtitles_become_webvtt() {
+    let directory = Directory::new("texts");
+    let srt =
+        "1\n00:00:01,000 --> 00:00:02,500\nGr\u{f6}\u{df}e\n\n2\n00:00:03,000 --> 00:00:04,000\n<i>zwei</i>\nZeilen\n";
+    let ass = "[Script Info]\nScriptType: v4.00+\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n\
+               Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\pos(1,1)}Hello\n\
+               Dialogue: 0,0:00:02.00,0:00:03.00,Default,,0,0,0,,{\\p1}m 0 0 l 100 0 100 100{\\p0}\n";
+    let expected =
+        "WEBVTT\n\n00:01.000 --> 00:02.500\nGr\u{f6}\u{df}e\n\n00:03.000 --> 00:04.000\n<i>zwei</i>\nZeilen\n";
+    let utf8 = directory.file("utf8.srt", srt.as_bytes());
+    let ass = directory.file("signs.ass", ass.as_bytes());
+    let utf16 = srt.encode_utf16().flat_map(u16::to_le_bytes);
+    let utf16 = directory.file("utf16.srt", &[0xFF, 0xFE].into_iter().chain(utf16).collect::<Vec<_>>());
+    // Western Windows writes these letters as their own numbers.
+    let ansi = directory.file("ansi.srt", &srt.chars().map(|letter| letter as u8).collect::<Vec<_>>());
+
+    let video = directory.0.join("video.mkv");
+    let mut command = ffmpeg::command();
+    command.args(["-v", "error", "-f", "lavfi", "-i", "testsrc2=d=5", "-i"]).arg(&utf8).arg("-i").arg(&ass);
+    command.args(["-map", "0", "-map", "1", "-map", "2", "-c:v", "mpeg4", "-c:s", "copy"]);
+    // Times count from the beginning of the file, whatever its own timestamps say.
+    assert!(command.args(["-output_ts_offset", "100"]).arg(&video).status().unwrap().success());
+
+    let external = |file: &Path| Subtitle { file: Some(file.into()), ..subtitle(0, "subrip") };
+    let mut offer = Offer { subtitles: vec![subtitle(1, "subrip"), subtitle(2, "ass")], ..Offer::default() };
+    let share = Share::start_at(media(&video, 5.0), offer.clone(), LOCAL).unwrap();
+    let early = get(&share, &share.subtitles(&external(&utf16)), "");
+    assert_eq!(early.status, 404);
+    // Subtitles that are added later need no new address for the others.
+    let own = share.subtitles(&offer.subtitles[0]);
+    offer.subtitles.extend([external(&utf16), external(&ansi), subtitle(7, "hdmv_pgs_subtitle")]);
+    share.set_offer(offer.clone());
+    assert_eq!(share.subtitles(&offer.subtitles[0]), own);
+
+    for (index, subtitle) in offer.subtitles.iter().enumerate() {
+        let mut client = Client::new(&share);
+        let response = client.request("GET", &share.subtitles(subtitle), "");
+        if subtitle.is_picture() {
+            assert_eq!(response.status, 404);
+            continue;
+        }
+        assert_eq!((response.status, response.headers["content-type"].as_str()), (200, "text/vtt; charset=utf-8"));
+        assert_eq!(response.headers["access-control-allow-origin"], "*");
+        let text = String::from_utf8(response.body).unwrap();
+        // Outside western Europe, the old encoding is another one.
+        if index == 3 && !text.contains('\u{f6}') {
+            assert!(text.contains("zwei"), "{text}");
+        } else {
+            let expected = if index == 1 { "WEBVTT\n\n00:01.000 --> 00:02.000\nHello\n" } else { expected };
+            assert_eq!(text.trim_end(), expected.trim_end(), "{index}");
+        }
+        // The connection goes on.
+        assert_eq!(client.request("GET", "/hls.js", "").status, 200);
+    }
+}
+
+/// Blu-ray subtitles with a white box of 400 x 100 pixels near the bottom of a full HD picture between two times in seconds.
+fn blu_ray_subtitles(from: u32, to: u32) -> Vec<u8> {
+    let segment = |time: u32, kind: u8, content: &[u8]| {
+        let mut segment = b"PG".to_vec();
+        segment.extend((time * 90_000).to_be_bytes());
+        segment.extend([0; 4]);
+        segment.push(kind);
+        segment.extend((content.len() as u16).to_be_bytes());
+        segment.extend(content);
+        segment
+    };
+    let words = |words: &[u16]| words.iter().flat_map(|word| word.to_be_bytes()).collect::<Vec<_>>();
+    let (x, y, width, height) = (760, 930, 400, 100);
+    let size = words(&[1920, 1080]);
+    let shown = [&size[..], &[0x10, 0, 0, 0x80, 0, 0, 1, 0, 0, 0, 0], &words(&[x, y])].concat();
+    let window = [&[1, 0][..], &words(&[x, y, width, height])].concat();
+    let line = [0, 0xC0 | (width >> 8) as u8, width as u8, 1, 0, 0];
+    let lines = line.repeat(height.into());
+    let object = [&[0, 0, 0, 0xC0, 0][..], &words(&[lines.len() as u16 + 4, width, height]), &lines].concat();
+    let cleared = [&size[..], &[0x10, 0, 1, 0, 0, 0, 0]].concat();
+    [
+        segment(from, 0x16, &shown),
+        segment(from, 0x17, &window),
+        segment(from, 0x14, &[0, 0, 1, 235, 128, 128, 255]),
+        segment(from, 0x15, &object),
+        segment(from, 0x80, &[]),
+        segment(to, 0x16, &cleared),
+        segment(to, 0x80, &[]),
+    ]
+    .concat()
+}
+
+#[test]
+fn picture_subtitles_are_burnt_in() {
+    let directory = Directory::new("pictures");
+    let sup = directory.file("clip.sup", &blu_ray_subtitles(8, 14));
+    // Without the black bars, the picture is less high than the one the subtitles are made for.
+    let plain = directory.clip("plain.mkv", "color=c=black:s=1920x800:r=24:d=24 -c:v libx264 -preset ultrafast");
+    let video = directory.0.join("video.mkv");
+    let mut command = ffmpeg::command();
+    command
+        .args(["-v", "error", "-copyts", "-i"])
+        .arg(&plain)
+        .arg("-i")
+        .arg(&sup)
+        .args(["-map", "0", "-map", "1", "-c", "copy"]);
+    assert!(command.arg(&video).status().unwrap().success());
+
+    let own = subtitle(1, "hdmv_pgs_subtitle");
+    let external = Subtitle { file: Some(sup), ..subtitle(0, "hdmv_pgs_subtitle") };
+    let offer = Offer { subtitles: vec![own.clone(), external.clone()], ..Offer::default() };
+    let media = Media { width: 1920, height: 800, ..media(&video, 24.0) };
+    let share = Share::start_at(media, offer, LOCAL).unwrap();
+    // The brightness of a pixel in the first picture of a segment.
+    let pixel = |url: &str, index: u32, x: usize, y: usize| {
+        let segment = get(&share, &url.replace("index.m3u8", &format!("{index}.ts")), "");
+        assert_eq!(segment.status, 200, "{url}");
+        let file = directory.file(&format!("pixel-{index}.ts"), &segment.body);
+        assert!(describe(&file).contains("1280x53"), "{}", describe(&file));
+        decode(&file, "-frames:v 1 -f rawvideo -pix_fmt gray")[y * 1280 + x]
+    };
+    for burnt in [own, external] {
+        let url = share.stream(Some(720), Some(&burnt)).unwrap();
+        // They have appeared 1.6 seconds before this segment, which is the first one of its process.
+        assert!(pixel(&url, 5, 640, 484) > 200);
+        assert!(pixel(&url, 5, 640, 440) < 50);
+        assert!(pixel(&url, 5, 500, 484) < 50);
+        assert!(pixel(&url, 8, 640, 484) < 50);
+        assert!(pixel(&url, 3, 640, 484) < 50);
+    }
+    assert!(pixel(&share.stream(Some(720), None).unwrap(), 5, 640, 484) < 50);
+    for unknown in ["720+9", "721", "720+", ""] {
+        let url = share.stream(Some(720), None).unwrap().replace("/720/", &format!("/{unknown}/"));
+        assert_eq!(get(&share, &url, "").status, 404, "{url}");
+    }
+}
+
+#[test]
+fn the_page_knows_the_offer() {
+    let directory = Directory::new("offer");
+    let path = directory.file("clip.mp4", b"clip");
+    let media = Media {
+        container: "mov,mp4".into(),
+        video_codec: Some("h264".into()),
+        pixel_format: "nv12".into(),
+        width: 1920,
+        height: 1080,
+        ..media(&path, 10.0)
+    };
+    let named = Subtitle { title: Some("</script>{{title}}".into()), ..subtitle(2, "subrip") };
+    let unknown = subtitle(4, "eia_608");
+    let mut offer = Offer {
+        quality: Some(480),
+        subtitles: vec![unknown, named, subtitle(3, "hdmv_pgs_subtitle")],
+        subtitle: Some(2),
+    };
+    let share = Share::start_at(media.clone(), offer.clone(), LOCAL).unwrap();
+    let config = |share: &Share| {
+        let page = page(share);
+        let config = page.split("const config = ").nth(1).unwrap().split(";\n").next().unwrap().to_owned();
+        serde_json::from_str::<serde_json::Value>(&config).unwrap()
+    };
+    let before = config(&share);
+    assert_eq!(before["qualities"], serde_json::json!(["original", "720", "480", "360"]));
+    assert_eq!((&before["quality"], &before["subtitle"]), (&"480".into(), &"3".into()));
+    assert_eq!(before["subtitles"].as_array().unwrap().len(), 2);
+    assert_eq!(before["subtitles"][0]["title"], "</script>{{title}}");
+    assert_eq!(before["file"][0], share.file().0);
+
+    // Not every video has every quality, and nobody is interrupted.
+    offer.quality = Some(1080);
+    offer.subtitle = Some(0);
+    share.set_offer(offer.clone());
+    let after = config(&share);
+    assert_eq!((&after["quality"], &after["subtitle"]), (&"original".into(), &serde_json::Value::Null));
+    assert_eq!(after["live"], before["live"]);
+    // Nothing can be burnt in without the live conversion.
+    share.set_media(Media { duration: 0.0, ..media }, offer);
+    let without = config(&share);
+    assert_eq!(without["qualities"], serde_json::json!(["original"]));
+    assert_eq!(without["subtitles"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn pages_can_be_added() {
+    let directory = Directory::new("pages");
+    let share = Share::start_at(media(&directory.file("clip.mp4", b"clip"), 10.0), Offer::default(), LOCAL).unwrap();
+    assert_eq!(Client::new(&share).request("POST", "/remote", "Content-Length: 0\r\n").status, 404);
+    share.set_pages(|request| {
+        (request.path == "/remote").then(|| Answer {
+            status: "200 OK",
+            kind: "text/plain",
+            body: [request.method.as_bytes(), request.header("x-karfunkel").unwrap_or("-").as_bytes(), &request.body]
+                .join(&b' '),
+        })
+    });
+    let mut client = Client::new(&share);
+    assert_eq!(client.request("GET", "/remote?a", "").body, b"GET - ");
+    client.send("POST", "/remote", "X-Karfunkel: 1\r\nContent-Length: 5\r\n");
+    client.0.write_all(b"pause").unwrap();
+    assert_eq!(client.receive_head().0, 200);
+    let mut body = [0; 12];
+    client.0.read_exact(&mut body).unwrap();
+    assert_eq!(&body, b"POST 1 pause");
+    // The server's own addresses stay its own, and nothing else is answered for foreign names.
+    assert_eq!(client.request("POST", "/", "Content-Length: 0\r\n").status, 404);
+    assert_eq!(client.request("GET", "/remote", "Host: evil.example\r\n").status, 403);
+    page(&share);
+    client.send("POST", "/remote", "Content-Length: 9999999\r\n");
+    assert!(matches!(client.0.read(&mut [0; 100]), Ok(0) | Err(_)));
 }

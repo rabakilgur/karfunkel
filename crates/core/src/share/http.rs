@@ -14,50 +14,99 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{Shared, page};
+use super::{Shared, page, subtitles::Reader};
 
 const MAX_CONNECTIONS: usize = 64;
 const MAX_HEADER: usize = 16 * 1024;
+/// Only the pages of others take something, and none of them more than a command.
+const MAX_BODY: usize = 64 * 1024;
+/// Everything about a file may be read by TVs, whose player is a website of its own.
+const FOR_ALL: &str = "Access-Control-Allow-Origin: *\r\n";
 /// How long a connection may take for its next request.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long a viewer may accept no data. Browsers do that while paused, and ask again if the connection has ended.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 
+type Pages = dyn Fn(&Request) -> Option<Answer> + Send + Sync;
+
 pub struct Server {
     current: Mutex<Arc<Shared>>,
+    pages: Mutex<Option<Arc<Pages>>>,
     connections: Mutex<HashMap<u64, TcpStream>>,
     stopped: AtomicBool,
 }
 
-struct Request {
-    is_head: bool,
+/// What a browser wants.
+pub struct Request {
+    /// `GET`, `HEAD` or `POST`.
+    pub method: String,
+    /// Decoded, without what follows a question mark.
+    pub path: String,
+    /// Names in lower case and their values.
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
     /// Asked for under a name that is not this computer's.
     is_foreign: bool,
-    path: String,
-    wants_page: bool,
-    range: Option<String>,
-    keep_alive: bool,
+    is_http_1_1: bool,
+}
+
+/// What a page answers.
+pub struct Answer {
+    /// For example `200 OK`.
+    pub status: &'static str,
+    /// For example `text/html; charset=utf-8`.
+    pub kind: &'static str,
+    pub body: Vec<u8>,
+}
+
+impl Request {
+    /// The value of a header, whose name has to be in lower case.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(known, _)| known == name).map(|(_, value)| value.as_str())
+    }
+
+    fn is_head(&self) -> bool {
+        self.method == "HEAD"
+    }
+
+    fn keep_alive(&self) -> bool {
+        self.is_http_1_1 && self.header("connection").is_none_or(|value| !value.eq_ignore_ascii_case("close"))
+    }
+
+    fn range(&self) -> Option<&str> {
+        // The address never stands for other content, so there is nothing a condition could compare.
+        self.header("range").filter(|_| self.header("if-range").is_none())
+    }
 }
 
 impl Server {
     pub fn new(shared: Shared) -> Self {
-        Self { current: Mutex::new(Arc::new(shared)), connections: Mutex::default(), stopped: AtomicBool::new(false) }
+        Self {
+            current: Mutex::new(Arc::new(shared)),
+            pages: Mutex::default(),
+            connections: Mutex::default(),
+            stopped: AtomicBool::new(false),
+        }
     }
 
     pub fn current(&self) -> Arc<Shared> {
         lock(&self.current).clone()
     }
 
+    pub fn set_pages(&self, pages: Arc<Pages>) {
+        *lock(&self.pages) = Some(pages);
+    }
+
     /// Shares something else and ends everything that still belongs to the previous file.
     pub fn replace(&self, shared: Shared) {
         let previous = std::mem::replace(&mut *lock(&self.current), Arc::new(shared));
-        previous.live.stop();
+        previous.stop();
         self.disconnect();
     }
 
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::Relaxed);
-        lock(&self.current).live.stop();
+        lock(&self.current).stop();
         self.disconnect();
     }
 
@@ -107,8 +156,9 @@ impl Server {
         while !self.stopped.load(Ordering::Relaxed) {
             let Some(request) = read_request(stream, &mut buffer)? else { break };
             let shared = self.current();
-            answer(&shared, stream, &request)?;
-            if !request.keep_alive {
+            let pages = lock(&self.pages).clone();
+            answer(&shared, pages.as_deref(), stream, &request)?;
+            if !request.keep_alive() {
                 break;
             }
         }
@@ -117,27 +167,45 @@ impl Server {
 }
 
 /// `None` if the connection ended or sent something else.
-fn read_request(mut stream: &TcpStream, buffer: &mut Vec<u8>) -> io::Result<Option<Request>> {
+fn read_request(stream: &TcpStream, buffer: &mut Vec<u8>) -> io::Result<Option<Request>> {
     let deadline = Instant::now() + REQUEST_TIMEOUT;
     let end = loop {
         if let Some(end) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
             break end + 4;
         }
-        let left = deadline.saturating_duration_since(Instant::now());
-        if buffer.len() > MAX_HEADER || left.is_zero() {
+        if buffer.len() > MAX_HEADER || !read_more(stream, buffer, deadline)? {
             return Ok(None);
         }
-        stream.set_read_timeout(Some(left))?;
-        let mut chunk = [0; 4096];
-        let length = stream.read(&mut chunk)?;
-        if length == 0 {
-            return Ok(None);
-        }
-        buffer.extend_from_slice(&chunk[..length]);
     };
     let request = parse_request(&String::from_utf8_lossy(&buffer[..end]));
     buffer.drain(..end);
-    Ok(request)
+    let Some(mut request) = request else { return Ok(None) };
+    let length = request.header("content-length").map_or(Ok(0), str::parse::<usize>);
+    let Some(length) =
+        length.ok().filter(|&length| length <= MAX_BODY && request.header("transfer-encoding").is_none())
+    else {
+        return Ok(None);
+    };
+    while buffer.len() < length {
+        if !read_more(stream, buffer, deadline)? {
+            return Ok(None);
+        }
+    }
+    request.body = buffer.drain(..length).collect();
+    Ok(Some(request))
+}
+
+/// Returns whether anything came in time.
+fn read_more(mut stream: &TcpStream, buffer: &mut Vec<u8>, deadline: Instant) -> io::Result<bool> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Ok(false);
+    }
+    stream.set_read_timeout(Some(left))?;
+    let mut chunk = [0; 4096];
+    let length = stream.read(&mut chunk)?;
+    buffer.extend_from_slice(&chunk[..length]);
+    Ok(length > 0)
 }
 
 /// The domains that routers give to home networks. A website cannot have a name in any of them.
@@ -160,75 +228,115 @@ fn parse_request(head: &str) -> Option<Request> {
     let mut lines = head.split("\r\n");
     let mut words = lines.next()?.split(' ');
     let (method, target, version) = (words.next()?, words.next()?, words.next()?);
-    let is_head = match method {
-        "GET" => false,
-        "HEAD" => true,
-        _ => return None,
-    };
+    if !["GET", "HEAD", "POST"].contains(&method) {
+        return None;
+    }
     let path = decode(target.split('?').next()?)?;
-    let mut request =
-        Request { is_head, is_foreign: false, path, wants_page: false, range: None, keep_alive: version == "HTTP/1.1" };
-    // The address never stands for other content, so there is nothing a condition could compare.
-    let mut is_conditional = false;
-    for (name, value) in lines.filter_map(|line| line.split_once(':')) {
-        let value = value.trim();
-        match name.to_ascii_lowercase().as_str() {
-            "host" => request.is_foreign |= !is_own_name(value),
-            "accept" => request.wants_page = value.contains("text/html"),
-            "range" => request.range = Some(value.to_owned()),
-            "if-range" => is_conditional = true,
-            "connection" => request.keep_alive &= !value.eq_ignore_ascii_case("close"),
-            _ => {}
-        }
-    }
-    if is_conditional {
-        request.range = None;
-    }
-    Some(request)
+    let headers = lines.filter_map(|line| line.split_once(':'));
+    let headers: Vec<_> = headers.map(|(name, value)| (name.to_ascii_lowercase(), value.trim().to_owned())).collect();
+    let is_foreign = headers.iter().any(|(name, value)| name == "host" && !is_own_name(value));
+    let (method, is_http_1_1) = (method.to_owned(), version == "HTTP/1.1");
+    Some(Request { method, path, headers, body: Vec::new(), is_foreign, is_http_1_1 })
 }
 
-fn answer(shared: &Arc<Shared>, stream: &TcpStream, request: &Request) -> io::Result<()> {
+fn answer(shared: &Shared, pages: Option<&Pages>, stream: &TcpStream, request: &Request) -> io::Result<()> {
     let text = |status, kind, body: &str| send(stream, request, status, kind, "", body.len() as u64, body.as_bytes());
     if request.is_foreign {
         return text("403 Forbidden", "text/plain", "Use the address that Karfunkel shows.");
     }
-    if request.path == "/" {
-        if request.wants_page {
-            return text("200 OK", "text/html; charset=utf-8", &page(shared));
+    if request.method != "POST" && answer_viewer(shared, stream, request)? {
+        return Ok(());
+    }
+    match pages.and_then(|pages| pages(request)) {
+        Some(Answer { status, kind, body }) => send(stream, request, status, kind, "", body.len() as u64, &body[..]),
+        None => text("404 Not Found", "text/plain", "Not found"),
+    }
+}
+
+/// Returns `false` if there is nothing at this address.
+fn answer_viewer(shared: &Shared, stream: &TcpStream, request: &Request) -> io::Result<bool> {
+    let text = |kind, headers, body: &str| {
+        send(stream, request, "200 OK", kind, headers, body.len() as u64, body.as_bytes()).map(|()| true)
+    };
+    let path = request.path.as_str();
+    if path == "/" {
+        if request.header("accept").is_some_and(|kinds| kinds.contains("text/html")) {
+            return text("text/html; charset=utf-8", "", &page(shared));
         }
         let location = format!("Location: {}\r\n", shared.file_url());
-        return send(stream, request, "302 Found", "text/plain", &location, 0, io::empty());
+        return send(stream, request, "302 Found", "text/plain", &location, 0, io::empty()).map(|()| true);
     }
-    if request.path == "/hls.js" {
-        return text("200 OK", "text/javascript; charset=utf-8", include_str!("hls.light.min.js"));
+    if path == "/hls.js" {
+        return text("text/javascript; charset=utf-8", "", include_str!("hls.light.min.js"));
     }
-    if request.path == format!("/video/{}/{}", shared.generation, shared.name)
+    if path == format!("/video/{}/{}", shared.generation, shared.name)
         && let Ok(file) = File::open(&shared.media.path)
     {
-        return send_file(stream, request, shared.media.content_type(), file);
+        return send_file(stream, request, shared.media.content_type(), file).map(|()| true);
     }
-    if let Some(name) = request.path.strip_prefix(&format!("/live/{}/", shared.generation)) {
+    if let Some(id) = path.strip_prefix(&shared.texts_url()).and_then(|name| name.strip_suffix(".vtt"))
+        && let Some(subtitle) = shared.subtitle(id).filter(|subtitle| subtitle.is_text())
+    {
+        let all = shared.offer().subtitles.clone();
+        return match shared.texts.read(&subtitle, &all) {
+            Ok(reader) => send_text(stream, request, reader).map(|()| true),
+            Err(error) => {
+                log::warn!("cannot share subtitles: {error:#}");
+                Ok(false)
+            }
+        };
+    }
+    if let Some((variant, name)) = path.strip_prefix(&shared.live_url()).and_then(|path| path.split_once('/'))
+        && let Some(variant) = shared.variant(variant)
+    {
         if name == "index.m3u8"
             && let Some(playlist) = shared.live.playlist()
         {
-            return text("200 OK", "application/vnd.apple.mpegurl", &playlist);
+            return text("application/vnd.apple.mpegurl", FOR_ALL, &playlist);
         }
         if let Some(index) = name.strip_suffix(".ts").and_then(|index| index.parse().ok())
-            && let Some(file) = shared.live.segment(index, || has_left(stream))
+            && let Some(file) = shared.live.segment(&variant, index, || has_left(stream))
         {
-            return send_file(stream, request, "video/mp2t", file);
+            return send_file(stream, request, "video/mp2t", file).map(|()| true);
         }
     }
-    text("404 Not Found", "text/plain", "Not found")
+    Ok(false)
+}
+
+/// Sends subtitles as they are converted, because that can take minutes for a large file.
+fn send_text(mut stream: &TcpStream, request: &Request, mut reader: Reader) -> io::Result<()> {
+    // Without chunks, only the end of the connection says where the text ends.
+    let (ending, is_chunked) =
+        if request.is_http_1_1 { ("Transfer-Encoding: chunked", true) } else { ("Connection: close", false) };
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/vtt; charset=utf-8\r\n{ending}\r\n{FOR_ALL}Cache-Control: no-store\r\n\r\n"
+    );
+    stream.write_all(head.as_bytes())?;
+    if request.is_head() {
+        return Ok(());
+    }
+    while let Some(cues) = reader.next()? {
+        if cues.is_empty() {
+            if has_left(stream) {
+                return Err(ErrorKind::ConnectionAborted.into());
+            }
+        } else if is_chunked {
+            stream.write_all(format!("{:x}\r\n{cues}\r\n", cues.len()).as_bytes())?;
+        } else {
+            stream.write_all(cues.as_bytes())?;
+        }
+    }
+    if is_chunked { stream.write_all(b"0\r\n\r\n") } else { Ok(()) }
 }
 
 fn send_file(stream: &TcpStream, request: &Request, kind: &str, mut file: File) -> io::Result<()> {
     let size = file.metadata()?.len();
-    match request.range.as_deref().map_or(Range::Everything, |range| parse_range(range, size)) {
-        Range::Everything => send(stream, request, "200 OK", kind, "Accept-Ranges: bytes\r\n", size, file),
+    let common = format!("Accept-Ranges: bytes\r\n{FOR_ALL}");
+    match request.range().map_or(Range::Everything, |range| parse_range(range, size)) {
+        Range::Everything => send(stream, request, "200 OK", kind, &common, size, file),
         Range::Part(first, last) => {
             file.seek(SeekFrom::Start(first))?;
-            let headers = format!("Accept-Ranges: bytes\r\nContent-Range: bytes {first}-{last}/{size}\r\n");
+            let headers = format!("{common}Content-Range: bytes {first}-{last}/{size}\r\n");
             send(stream, request, "206 Partial Content", kind, &headers, last - first + 1, file)
         }
         Range::Outside => {
@@ -247,13 +355,13 @@ fn send(
     length: u64,
     body: impl Read,
 ) -> io::Result<()> {
-    let connection = if request.keep_alive { "keep-alive" } else { "close" };
+    let connection = if request.keep_alive() { "keep-alive" } else { "close" };
     let head = format!(
         "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {length}\r\n{headers}\
          Cache-Control: no-store\r\nConnection: {connection}\r\n\r\n"
     );
     stream.write_all(head.as_bytes())?;
-    if request.is_head {
+    if request.is_head() {
         return Ok(());
     }
     let mut body = body.take(length);
@@ -391,13 +499,16 @@ mod tests {
 
     #[test]
     fn odd_requests_are_refused() {
-        for head in ["", " ", "GET", "GET /", "POST / HTTP/1.1", "GET %ff HTTP/1.1", "\u{16}\u{3}\u{1}"] {
+        for head in ["", " ", "GET", "GET /", "PUT / HTTP/1.1", "GET %ff HTTP/1.1", "\u{16}\u{3}\u{1}"] {
             assert!(parse_request(head).is_none(), "{head:?}");
         }
         let request = parse_request("HEAD /a%20b?c HTTP/1.1\r\nACCEPT:text/html,*/*\r\nrange: bytes=0-\r\n:\r\n\r\n");
         let request = request.unwrap();
-        assert_eq!((request.path.as_str(), request.is_head, request.wants_page), ("/a b", true, true));
-        assert_eq!(request.range.as_deref(), Some("bytes=0-"));
-        assert!(request.keep_alive);
+        assert_eq!(
+            (request.path.as_str(), request.is_head(), request.header("accept")),
+            ("/a b", true, Some("text/html,*/*"))
+        );
+        assert_eq!(request.range(), Some("bytes=0-"));
+        assert!(request.keep_alive());
     }
 }

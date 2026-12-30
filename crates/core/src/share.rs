@@ -2,23 +2,38 @@
 
 mod http;
 mod live;
+mod subtitles;
 
 use std::{
+    collections::hash_map::RandomState,
     env,
     ffi::OsStr,
     fs::{self, File, OpenOptions},
+    hash::BuildHasher,
     io::ErrorKind,
     net::{IpAddr, Ipv4Addr, SocketAddrV4, TcpListener, ToSocketAddrs, UdpSocket},
     os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     thread::{self, JoinHandle},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, anyhow};
+use serde_json::json;
 
-use self::{http::Server, live::Live};
+use self::{
+    http::Server,
+    live::{Live, Variant},
+    subtitles::Texts,
+};
+pub use self::{
+    http::{Answer, Request},
+    subtitles::Subtitle,
+};
+
+/// The qualities to choose from besides the best one, as heights of a 16:9 picture.
+pub const QUALITIES: [u32; 4] = [1080, 720, 480, 360];
 
 const DIRECTORY_PREFIX: &str = "karfunkel-share-";
 
@@ -39,6 +54,19 @@ pub struct Media {
     pub transfer: String,
     /// The selected audio track's index within the file (`ff-index`).
     pub audio_stream: Option<i64>,
+    /// The size to show the picture at, upright and with square pixels. 0 if there is none.
+    pub width: u32,
+    pub height: u32,
+}
+
+/// What viewers can choose from, and what they get without choosing.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Offer {
+    /// `None` for the best one, which is also taken if the video does not have this one.
+    pub quality: Option<u32>,
+    pub subtitles: Vec<Subtitle>,
+    /// The index of those that are on at first.
+    pub subtitle: Option<usize>,
 }
 
 /// A running server. Dropping it stops it, ends every ffmpeg process and deletes the temporary files.
@@ -54,21 +82,25 @@ pub struct Share {
 /// A file with everything that is served for it.
 struct Shared {
     /// Part of every address, so that a page never gets data of a file that was shared before or afterwards.
+    ///
+    /// It is a random number because other websites may read everything below it, which TVs need. They cannot read the page that says it.
     generation: u64,
     name: String,
     media: Media,
+    offer: Mutex<Offer>,
     live: Arc<Live>,
+    texts: Texts,
 }
 
 impl Share {
     /// Listens on every network interface. Fails with a readable message if the port is taken.
-    pub fn start(media: Media, port: u16) -> Result<Self> {
-        Self::start_at(media, SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port))
+    pub fn start(media: Media, offer: Offer, port: u16) -> Result<Self> {
+        Self::start_at(media, offer, SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port))
     }
 
     /// For tests: listening on 127.0.0.1 only does not make the Windows firewall ask.
     #[doc(hidden)]
-    pub fn start_at(media: Media, address: SocketAddrV4) -> Result<Self> {
+    pub fn start_at(media: Media, offer: Offer, address: SocketAddrV4) -> Result<Self> {
         let port = address.port();
         let listener = TcpListener::bind(address).map_err(|error| match error.kind() {
             ErrorKind::AddrInUse | ErrorKind::PermissionDenied => {
@@ -84,7 +116,7 @@ impl Share {
         fs::create_dir(&directory).context("Cannot create a directory for temporary files")?;
         let lock = OpenOptions::new().write(true).create_new(true).share_mode(0).open(directory.join("lock"))?;
 
-        let server = Arc::new(Server::new(Shared::new(media, directory.clone())));
+        let server = Arc::new(Server::new(Shared::new(media, offer, directory.clone())));
         let thread = thread::Builder::new().spawn({
             let server = server.clone();
             move || server.run(&listener)
@@ -93,8 +125,39 @@ impl Share {
     }
 
     /// Shares another file from now on.
-    pub fn set_media(&self, media: Media) {
-        self.server.replace(Shared::new(media, self.directory.clone()));
+    pub fn set_media(&self, media: Media, offer: Offer) {
+        self.server.replace(Shared::new(media, offer, self.directory.clone()));
+    }
+
+    /// Changes what new viewers get, without interrupting the others.
+    pub fn set_offer(&self, offer: Offer) {
+        *self.server.current().offer() = offer;
+    }
+
+    /// Where the file itself is, below any of `urls`, and its type.
+    pub fn file(&self) -> (String, &'static str) {
+        let shared = self.server.current();
+        (shared.file_url(), shared.media.content_type())
+    }
+
+    /// Where the HLS version is, below any of `urls`, with picture subtitles burnt in if there are any. `None` if the duration is not known.
+    pub fn stream(&self, quality: Option<u32>, burnt: Option<&Subtitle>) -> Option<String> {
+        let shared = self.server.current();
+        shared.live.playlist()?;
+        let burnt = burnt.map(|subtitle| format!("+{}", subtitle.id())).unwrap_or_default();
+        Some(format!("{}{}{burnt}/index.m3u8", shared.live_url(), quality_name(quality)))
+    }
+
+    /// Where the WebVTT of text subtitles from the offer is, below any of `urls`.
+    pub fn subtitles(&self, subtitle: &Subtitle) -> String {
+        format!("{}{}.vtt", self.server.current().texts_url(), subtitle.id())
+    }
+
+    /// Answers requests for addresses that the server itself does not know, also those that send something. `None` means that there is no such page. The handler runs on the thread of the connection.
+    ///
+    /// Only requests under one of this computer's names or addresses arrive, but any website can send them. Whatever changes something should insist on a header of its own, because websites cannot add one.
+    pub fn set_pages(&self, pages: impl Fn(&Request) -> Option<Answer> + Send + Sync + 'static) {
+        self.server.set_pages(Arc::new(pages));
     }
 
     /// The addresses to open on other devices, the most likely one first. Port 80 is left out.
@@ -121,10 +184,44 @@ impl Drop for Share {
 }
 
 impl Shared {
-    fn new(media: Media, directory: PathBuf) -> Self {
+    fn new(media: Media, offer: Offer, directory: PathBuf) -> Self {
         let name = media.path.file_name().unwrap_or(OsStr::new("video")).to_string_lossy().into_owned();
-        let live = Arc::new(Live::new(media.clone(), directory));
-        Self { generation: unique_number(), name, media, live }
+        let live = Arc::new(Live::new(media.clone(), directory.clone()));
+        let texts = Texts::new(media.path.clone(), directory);
+        Self { generation: RandomState::new().hash_one(0), name, media, offer: Mutex::new(offer), live, texts }
+    }
+
+    fn stop(&self) {
+        self.live.stop();
+        self.texts.stop();
+    }
+
+    fn offer(&self) -> MutexGuard<'_, Offer> {
+        self.offer.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Finds subtitles by the name they have in addresses.
+    fn subtitle(&self, id: &str) -> Option<Subtitle> {
+        self.offer().subtitles.iter().find(|subtitle| subtitle.id() == id).cloned()
+    }
+
+    /// The stream that `quality_name` and maybe `+` with the subtitles' name stand for.
+    fn variant(&self, name: &str) -> Option<Variant> {
+        let (quality, burnt) = name.split_once('+').map_or((name, None), |(quality, id)| (quality, Some(id)));
+        let quality = [None].into_iter().chain(QUALITIES.map(Some)).find(|known| quality_name(*known) == quality)?;
+        let burnt = match burnt {
+            None => None,
+            Some(id) => Some(self.subtitle(id).filter(|subtitle| subtitle.is_picture() && self.media.width > 0)?),
+        };
+        Some(Variant { quality, burnt })
+    }
+
+    fn live_url(&self) -> String {
+        format!("/live/{}/", self.generation)
+    }
+
+    fn texts_url(&self) -> String {
+        format!("/subtitles/{}/", self.generation)
     }
 
     fn file_url(&self) -> String {
@@ -132,27 +229,49 @@ impl Shared {
     }
 }
 
+fn quality_name(quality: Option<u32>) -> String {
+    quality.map_or("original".into(), |height| height.to_string())
+}
+
 /// The player for browsers.
 fn page(shared: &Shared) -> String {
     let media = &shared.media;
+    let offer = shared.offer().clone();
     let has_live = shared.live.playlist().is_some();
-    let mut sources = Vec::new();
-    if media.plays_in_browsers() || !has_live {
-        // Safari plays AV1 only on newer devices, and can say so in advance.
-        let codec = match media.video_codec.as_deref() {
-            Some("av1") => "; codecs=av01.0.08M.08",
-            Some("vp9") => "; codecs=vp09.00.40.08",
-            _ => "",
-        };
-        sources.push(format!(r#"["{}", "{}{codec}"]"#, shared.file_url(), media.content_type()));
-    }
-    if has_live {
-        sources.push(format!(r#"["/live/{}/index.m3u8", "application/vnd.apple.mpegurl"]"#, shared.generation));
-    }
-    // The title comes last because it may contain anything.
-    include_str!("share/page.html")
-        .replace("{{sources}}", &format!("[{}]", sources.join(", ")))
-        .replace("{{title}}", &escape(&shared.name))
+    // Safari plays AV1 only on newer devices, and can say so in advance.
+    let codec = match media.video_codec.as_deref() {
+        Some("av1") => "; codecs=av01.0.08M.08",
+        Some("vp9") => "; codecs=vp09.00.40.08",
+        _ => "",
+    };
+    let plays_file = media.plays_in_browsers() || !has_live;
+    let qualities = if has_live { media.qualities() } else { vec![None] };
+    let quality = if qualities.contains(&offer.quality) { offer.quality } else { qualities[0] };
+    let can_show = |subtitle: &Subtitle| subtitle.is_text() || subtitle.is_picture() && has_live && media.width > 0;
+    let subtitles = offer.subtitles.iter().filter(|subtitle| can_show(subtitle)).map(|subtitle| {
+        json!({
+            "id": subtitle.id(),
+            "title": subtitle.title,
+            "language": subtitle.language,
+            "isPicture": subtitle.is_picture(),
+        })
+    });
+    let selected = offer.subtitle.and_then(|index| offer.subtitles.get(index)).filter(|subtitle| can_show(subtitle));
+    let config = json!({
+        "file": plays_file.then(|| [shared.file_url(), format!("{}{codec}", media.content_type())]),
+        "live": has_live.then(|| shared.live_url()),
+        "texts": shared.texts_url(),
+        "qualities": qualities.into_iter().map(quality_name).collect::<Vec<_>>(),
+        "quality": quality_name(quality),
+        "subtitles": subtitles.collect::<Vec<_>>(),
+        "subtitle": selected.map(Subtitle::id),
+    });
+    // Nothing in it can end the script.
+    let config = config.to_string().replace('<', "\\u003c");
+    // The parts are put together at once, because the title and the names of the subtitles may contain anything.
+    let (start, rest) = include_str!("share/page.html").split_once("{{title}}").unwrap();
+    let (middle, end) = rest.split_once("{{config}}").unwrap();
+    [start, &escape(&shared.name), middle, &config, end].concat()
 }
 
 fn escape(text: &str) -> String {
@@ -212,6 +331,28 @@ fn unique_number() -> u64 {
 }
 
 impl Media {
+    /// The qualities there are for this video, the best one first. `None` stands for the file as it is, or for a conversion in the video's own size.
+    pub fn qualities(&self) -> Vec<Option<u32>> {
+        let lower = QUALITIES.into_iter().filter(|&quality| self.is_larger_than(quality)).map(Some);
+        // The conversion ends at 1080p, so a larger video that needs it is not there in its own size.
+        let has_original = self.plays_in_browsers() || !self.is_larger_than(QUALITIES[0]);
+        has_original.then_some(None).into_iter().chain(lower).collect()
+    }
+
+    fn is_larger_than(&self, quality: u32) -> bool {
+        let (long, short) = live::frame(Some(quality));
+        self.width.max(self.height) > long || self.width.min(self.height) > short
+    }
+
+    /// The size of the picture in a converted version.
+    fn scaled(&self, quality: Option<u32>) -> (u32, u32) {
+        let (long, short) = live::frame(quality);
+        let (width, height) = (f64::from(self.width.max(1)), f64::from(self.height.max(1)));
+        let scale = (f64::from(long) / width.max(height)).min(f64::from(short) / width.min(height)).min(1.0);
+        let even = |length: f64| ((length * scale / 2.0) as u32 * 2).max(2);
+        (even(width), even(height))
+    }
+
     /// Whether browsers in general can play the file as it is. When unsure, no.
     pub fn plays_in_browsers(&self) -> bool {
         // Browsers play the first sound track. A higher index means that there may be others before the selected one.
@@ -342,6 +483,33 @@ mod tests {
     }
 
     #[test]
+    fn only_lower_qualities_are_offered() {
+        let video = |width, height, video| Media { width, height, ..media("a.mp4", MP4, Some(video), Some("aac")) };
+        for (width, height, expected) in [
+            (3840, 2160, &[1080, 720, 480, 360][..]),
+            // Without its black bars, this one is still a 4K film.
+            (3840, 1600, &[1080, 720, 480, 360]),
+            (1920, 800, &[720, 480, 360]),
+            (1080, 1920, &[720, 480, 360]),
+            (1440, 1080, &[720, 480, 360]),
+            (854, 480, &[360]),
+            (640, 360, &[]),
+            (0, 0, &[]),
+        ] {
+            let expected = expected.iter().copied().map(Some);
+            let original = video(width, height, "h264").qualities();
+            assert!(original.into_iter().eq([None].into_iter().chain(expected.clone())), "{width}x{height}");
+            // Converted, a 4K video becomes smaller.
+            let converted = video(width, height, "hevc").qualities();
+            let own_size = (width.max(height) <= 1920).then_some(None);
+            assert!(converted.into_iter().eq(own_size.into_iter().chain(expected)), "{width}x{height}");
+        }
+        assert_eq!(video(1920, 800, "h264").scaled(Some(720)), (1280, 532));
+        assert_eq!(video(1080, 1920, "h264").scaled(Some(480)), (480, 852));
+        assert_eq!(video(320, 240, "h264").scaled(None), (320, 240));
+    }
+
+    #[test]
     fn numbers_are_unique() {
         let numbers: Vec<_> = (0..1000).map(|_| unique_number()).collect();
         assert!(numbers.is_sorted_by(|a, b| a < b));
@@ -369,19 +537,20 @@ mod tests {
         assert!(command.status().unwrap().success());
 
         let local = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0);
-        let share = Share::start_at(Media { path: clip.clone(), duration: 20.0, ..Media::default() }, local).unwrap();
+        let media = Media { path: clip.clone(), duration: 20.0, ..Media::default() };
+        let share = Share::start_at(media, Offer::default(), local).unwrap();
         assert!(!leftover.exists());
         // Another running share is not a leftover.
-        drop(Share::start_at(Media::default(), local).unwrap());
+        drop(Share::start_at(Media::default(), Offer::default(), local).unwrap());
         let directory = share.directory.clone();
         assert!(directory.join("lock").exists());
         let live = share.server.current().live.clone();
         // Viewers may still have a file open.
-        let _segment = live.segment(3, || false).unwrap();
+        let _segment = live.segment(&Variant::default(), 3, || false).unwrap();
         assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
         drop(share);
         assert!(!directory.exists());
-        assert!(live.segment(3, || false).is_none());
+        assert!(live.segment(&Variant::default(), 3, || false).is_none());
         fs::remove_file(clip).unwrap();
     }
 }

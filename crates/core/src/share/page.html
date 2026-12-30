@@ -11,36 +11,156 @@
         height: 100%;
         margin: 0;
         background: #000;
+        color: #fff;
+        color-scheme: dark;
+        font: 1rem system-ui;
       }
       video {
         display: block;
         width: 100%;
         height: 100%;
       }
+      /* On an upright phone, the subtitles would otherwise be at the bottom of the screen, far from the picture. */
+      @media (orientation: portrait) {
+        body {
+          display: flex;
+          align-items: center;
+        }
+        video {
+          height: auto;
+          max-height: 100%;
+        }
+      }
+      ::cue {
+        background: rgb(0 0 0 / 0.6);
+        color: #fff;
+      }
       p {
         margin: 0;
-        padding: 40vh 1rem 0;
-        color: #fff;
-        font: 1rem system-ui;
+        flex: 1;
+        padding: 40vh 1rem;
         text-align: center;
+      }
+      form {
+        position: fixed;
+        z-index: 1;
+        top: max(0.75rem, env(safe-area-inset-top));
+        right: max(0.75rem, env(safe-area-inset-right));
+        left: 0.75rem;
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+        gap: 0.5rem;
+        transition: opacity 0.2s;
+        /* Only the lists themselves take clicks from the video. */
+        pointer-events: none;
+      }
+      form.idle:not(:focus-within) {
+        opacity: 0;
+      }
+      label {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        min-width: 0;
+        padding: 0 0.25rem 0 0.75rem;
+        border-radius: 0.5rem;
+        background: rgb(32 32 32 / 0.8);
+        font-size: 0.875rem;
+        pointer-events: auto;
+      }
+      form.idle:not(:focus-within) label {
+        pointer-events: none;
+      }
+      select {
+        min-width: 0;
+        max-width: 14rem;
+        height: 2.5rem;
+        border: 0;
+        border-radius: 0.5rem;
+        background: transparent;
+        color: inherit;
+        font: inherit;
+        text-overflow: ellipsis;
+      }
+      option {
+        background: #202020;
+      }
+      [hidden] {
+        display: none !important;
       }
     </style>
   </head>
   <body>
-    <video controls autoplay playsinline></video>
-    <p role="alert" hidden>This file cannot be played, or is no longer shared. Reload the page to try again.</p>
+    <video playsinline controls></video>
+    <form autocomplete="off">
+      <label id="subtitles" hidden><span></span><select></select></label>
+      <label id="quality" hidden><span></span><select></select></label>
+    </form>
+    <p role="alert" hidden></p>
     <script>
+      const config = {{config}};
+      const german = {
+        locale: "de",
+        subtitles: "Untertitel",
+        quality: "Qualität",
+        off: "Aus",
+        track: "Spur",
+        failed: "Diese Datei kann nicht abgespielt werden oder wird nicht mehr freigegeben. Laden Sie die Seite neu, um es noch einmal zu versuchen.",
+      };
+      const english = {
+        locale: "en",
+        subtitles: "Subtitles",
+        quality: "Quality",
+        off: "Off",
+        track: "Track",
+        failed: "This file cannot be played, or is no longer shared. Reload the page to try again.",
+      };
+      const text = navigator.language.toLowerCase().startsWith("de") ? german : english;
+      const HLS = "application/vnd.apple.mpegurl";
+
       const video = document.querySelector("video");
       const message = document.querySelector("p");
+      const bar = document.querySelector("form");
+      const subtitleList = document.querySelector("#subtitles select");
+      const qualityList = document.querySelector("#quality select");
+      const byId = new Map(config.subtitles.map((subtitle) => [subtitle.id, subtitle]));
+      let subtitle = config.subtitle ?? "";
+      let quality = config.quality;
       // Pairs of address and type, tried one after the other.
-      const sources = {{sources}};
+      let sources = [];
       let type = "";
       let position = 0;
+      let paused = false;
+      let hls;
+
+      document.documentElement.lang = text.locale;
+      message.textContent = text.failed;
+
+      // Forgets the running stream but not the place in it.
+      function leave() {
+        if (video.readyState) position = video.currentTime;
+        video.onerror = null;
+        hls?.destroy();
+        hls = null;
+      }
+
+      function play() {
+        leave();
+        const burnt = byId.get(subtitle)?.isPicture;
+        sources = [];
+        if (config.file && !burnt && quality === "original") sources.push(config.file);
+        if (config.live) sources.push([config.live + quality + (burnt ? "+" + subtitle : "") + "/index.m3u8", HLS]);
+        video.hidden = false;
+        message.hidden = true;
+        next();
+      }
 
       function next() {
-        position = video.currentTime || position;
-        video.onerror = null;
+        leave();
         if (!sources.length) {
+          video.removeAttribute("src");
+          video.load();
           video.hidden = true;
           message.hidden = false;
           return;
@@ -48,37 +168,51 @@
         const [url, kind] = sources.shift();
         type = kind;
         // Only iPhones lack this, and they play the stream on their own.
-        if (url.endsWith(".m3u8") && window.MediaSource) return stream(url);
+        if (kind === HLS && window.MediaSource) return stream(url);
         if (!video.canPlayType(type)) return next();
         video.onerror = next;
         video.src = url;
       }
 
-      function stream(url) {
-        const script = document.createElement("script");
-        script.src = "/hls.js";
-        script.onerror = next;
-        script.onload = () => {
-          const fragLoadPolicy = Hls.DefaultConfig.fragLoadPolicy;
-          // A slow computer may need longer than the usual ten seconds to make a segment.
-          fragLoadPolicy.default.maxTimeToFirstByteMs = 60000;
-          const hls = new Hls({ fragLoadPolicy, startPosition: position });
-          hls.on(Hls.Events.ERROR, (_, error) => {
-            // A segment that is not there will not appear later. Other errors are fatal only after some more attempts.
-            if (!error.fatal && error.response?.code !== 404) return;
-            hls.destroy();
-            next();
-          });
-          hls.loadSource(url);
-          hls.attachMedia(video);
-        };
-        document.head.append(script);
+      async function stream(url) {
+        const wanted = sources;
+        try {
+          await loadPlayer();
+        } catch {
+          if (wanted === sources) next();
+          return;
+        }
+        // Something else has been chosen in the meantime.
+        if (wanted !== sources) return;
+        const fragLoadPolicy = structuredClone(Hls.DefaultConfig.fragLoadPolicy);
+        // A slow computer may need longer than the usual ten seconds to make a segment.
+        fragLoadPolicy.default.maxTimeToFirstByteMs = 60000;
+        hls = new Hls({ fragLoadPolicy, startPosition: position });
+        hls.on(Hls.Events.ERROR, (_, error) => {
+          // A segment that is not there will not appear later. Other errors are fatal only after some more attempts.
+          if (error.fatal || error.response?.code === 404) next();
+        });
+        hls.loadSource(url);
+        hls.attachMedia(video);
+      }
+
+      let player;
+      function loadPlayer() {
+        player ??= new Promise((resolve, reject) => {
+          const script = document.createElement("script");
+          script.src = "/hls.js";
+          script.onload = resolve;
+          script.onerror = reject;
+          document.head.append(script);
+        });
+        return player;
       }
 
       video.onloadedmetadata = () => {
         // A browser that knows only the sound's format plays just that, without an error.
         if (type.startsWith("video/") && !video.videoWidth) return next();
         if (position && !video.currentTime) video.currentTime = position;
+        if (paused) return;
         video.play().catch((error) => {
           if (error.name !== "NotAllowedError") return;
           // Browsers may refuse to start with sound.
@@ -87,7 +221,89 @@
         });
       };
 
-      next();
+      // The names of languages in the page's own.
+      function languageName(tag) {
+        if (!tag || tag === "und") return "";
+        try {
+          return new Intl.DisplayNames(text.locale, { type: "language" }).of(tag);
+        } catch {
+          return tag;
+        }
+      }
+
+      function subtitleName({ title, language }, index) {
+        const name = languageName(language);
+        if (title && name && !title.includes(name)) return `${title} (${name})`;
+        return title || name || `${text.track} ${index + 1}`;
+      }
+
+      function fill(id, list, options, selected) {
+        const label = document.getElementById(id);
+        label.querySelector("span").textContent = text[id];
+        list.append(...options.map(([value, name]) => new Option(name, value, false, value === selected)));
+        label.hidden = options.length < 2;
+      }
+
+      const tracks = new Map();
+      function showTexts() {
+        for (const [id, { track }] of tracks) track.mode = id === subtitle ? "showing" : "disabled";
+      }
+
+      function chooseSubtitle(id) {
+        const wasBurnt = byId.get(subtitle)?.isPicture;
+        subtitle = subtitleList.value = id;
+        showTexts();
+        if (wasBurnt || byId.get(id)?.isPicture) change();
+      }
+
+      // Plays another version from the same place on.
+      function change() {
+        // Until the next version is there, it only seems to be paused.
+        if (video.readyState) paused = video.paused;
+        play();
+      }
+
+      config.subtitles.forEach((subtitle, index) => {
+        subtitle.name = subtitleName(subtitle, index);
+        // The browser cannot offer pictures in its own menu.
+        if (subtitle.isPicture) return;
+        const track = document.createElement("track");
+        track.kind = "subtitles";
+        track.label = subtitle.name;
+        if (subtitle.language) track.srclang = subtitle.language;
+        track.src = `${config.texts}${subtitle.id}.vtt`;
+        video.append(track);
+        // Browsers switch on tracks in the user's language, but not those that have been switched before.
+        track.track.mode = "hidden";
+        tracks.set(subtitle.id, track);
+      });
+      fill("subtitles", subtitleList, [["", text.off], ...config.subtitles.map(({ id, name }) => [id, name])], subtitle);
+      const qualities = config.qualities.map((name) => [name, name === "original" ? "Original" : `${name}p`]);
+      fill("quality", qualityList, qualities, quality);
+      subtitleList.onchange = () => chooseSubtitle(subtitleList.value);
+      qualityList.onchange = () => {
+        quality = qualityList.value;
+        change();
+      };
+      // The browser's own menu.
+      video.textTracks.onchange = () => {
+        const [id] = [...tracks].find(([, { track }]) => track.mode === "showing") ?? [""];
+        if (id !== subtitle && (id || !byId.get(subtitle)?.isPicture)) chooseSubtitle(id);
+      };
+
+      // The lists come and go with the browser's controls.
+      let idle;
+      function wake() {
+        bar.classList.remove("idle");
+        clearTimeout(idle);
+        idle = setTimeout(() => bar.classList.toggle("idle", !video.paused), 3000);
+      }
+      for (const event of ["pointermove", "pointerdown", "keydown"]) addEventListener(event, wake);
+      for (const event of ["play", "pause"]) video.addEventListener(event, wake);
+
+      showTexts();
+      play();
+      wake();
     </script>
   </body>
 </html>

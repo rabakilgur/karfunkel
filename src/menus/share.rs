@@ -2,6 +2,7 @@
 
 use std::{
     net::{Ipv4Addr, SocketAddrV4},
+    path::PathBuf,
     sync::Arc,
     time::Duration,
 };
@@ -10,7 +11,7 @@ use gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FontWeight, Global, SharedString, Task, Window,
     div, prelude::*, px,
 };
-use karfunkel_core::share::{Media, Share};
+use karfunkel_core::share::{Media, Offer, Share, Subtitle};
 
 use super::{Menu, Page};
 use crate::{
@@ -45,6 +46,9 @@ pub struct Sharing {
     status: Status,
     /// What is shared or about to be.
     media: Option<Media>,
+    offer: Offer,
+    /// Whether viewers have to start anew, because it is another file.
+    interrupts: bool,
     settling: Option<Task<()>>,
     starting: Option<Task<()>>,
     /// The port is free again when this is done.
@@ -63,6 +67,9 @@ enum Status {
 fn media(state: &State) -> Option<Media> {
     let text = |name| state.value(name).as_str().map(str::to_owned);
     let codec = |kind| state.own_track(kind).and_then(|track| track.codec.clone());
+    // A cover is no video to choose a quality for.
+    let video = state.own_track(TrackKind::Video).filter(|track| !track.still);
+    let (width, height) = video.and_then(|track| track.size).unwrap_or_default();
     Some(Media {
         path: state.file()?.to_owned(),
         duration: state.length().unwrap_or(0.),
@@ -75,7 +82,32 @@ fn media(state: &State) -> Option<Media> {
             .unwrap_or_default(),
         transfer: text("video-params/gamma").unwrap_or_default(),
         audio_stream: state.track(TrackKind::Audio).filter(|track| !track.external).and_then(|track| track.stream),
+        width,
+        height,
     })
+}
+
+/// What viewers of the current file can choose from.
+fn offer(state: &State, quality: Option<u32>) -> Offer {
+    let mut offer = Offer { quality, ..Offer::default() };
+    for track in state.tracks.iter().filter(|track| track.kind == TrackKind::Subtitles) {
+        let file = track.file.as_ref().map(PathBuf::from).filter(|file| file.is_absolute());
+        let (Some(codec), Some(stream)) = (&track.codec, track.stream) else { continue };
+        if track.external && file.is_none() {
+            continue;
+        }
+        if track.selected && offer.subtitle.is_none() {
+            offer.subtitle = Some(offer.subtitles.len());
+        }
+        offer.subtitles.push(Subtitle {
+            file: file.filter(|_| track.external),
+            stream,
+            codec: codec.clone(),
+            title: track.title.clone(),
+            language: track.language.clone(),
+        });
+    }
+    offer
 }
 
 /// Whether everybody can go on watching. A more exact duration, another decoder or a video that is switched off here are no reason to interrupt them.
@@ -88,11 +120,11 @@ fn same(before: &Media, now: &Media) -> bool {
 }
 
 /// Debug builds started with `KARFUNKEL_SHARE_LOCAL` only listen on this computer, which never makes the Windows firewall ask.
-fn listen(media: Media, port: u16) -> anyhow::Result<Share> {
+fn listen(media: Media, offer: Offer, port: u16) -> anyhow::Result<Share> {
     if cfg!(debug_assertions) && std::env::var_os("KARFUNKEL_SHARE_LOCAL").is_some() {
-        return Share::start_at(media, SocketAddrV4::new(Ipv4Addr::LOCALHOST, port));
+        return Share::start_at(media, offer, SocketAddrV4::new(Ipv4Addr::LOCALHOST, port));
     }
-    Share::start(media, port)
+    Share::start(media, offer, port)
 }
 
 /// The port to share on.
@@ -125,6 +157,8 @@ impl Sharing {
                 port: 0,
                 status: Status::Off,
                 media: None,
+                offer: Offer::default(),
+                interrupts: false,
                 settling: None,
                 starting: None,
                 stopping: None,
@@ -143,6 +177,8 @@ impl Sharing {
         let Some(media) = media(self.player.state(cx)) else { return };
         self.port = port;
         self.media = Some(media.clone());
+        self.offer = offer(self.player.state(cx), settings::get(cx).share_quality);
+        let offer = self.offer.clone();
         self.status = Status::Starting;
         let stopping = self.stopping.take();
         self.starting = Some(cx.spawn(async move |this, cx| {
@@ -151,7 +187,7 @@ impl Sharing {
             }
             let started = cx
                 .background_spawn(async move {
-                    let share = listen(media, port)?;
+                    let share = listen(media, offer, port)?;
                     let urls = share.urls();
                     anyhow::Ok((Arc::new(share), urls))
                 })
@@ -215,15 +251,20 @@ impl Sharing {
             return;
         }
         let media = media(state);
+        let offer = offer(state, settings::get(cx).share_quality);
+        let same_offer = self.offer == offer;
+        self.offer = offer;
         let unchanged = match (&self.media, &media) {
             (Some(before), Some(now)) => same(before, now),
             (before, now) => before.is_none() && now.is_none(),
         };
-        if unchanged {
-            return;
+        if !unchanged {
+            self.media = media;
+            self.interrupts = true;
         }
-        self.media = media;
-        self.settle(cx);
+        if !unchanged || !same_offer {
+            self.settle(cx);
+        }
     }
 
     fn settle(&mut self, cx: &mut Context<Self>) {
@@ -241,8 +282,16 @@ impl Sharing {
             Status::Off | Status::Failed(_) => return,
         };
         if let Some(media) = self.media.clone() {
+            let offer = self.offer.clone();
+            if !self.interrupts {
+                return share.set_offer(offer);
+            }
             // Ends the live conversion of the last file, which takes a moment.
-            self.settling = Some(cx.background_spawn(async move { share.set_media(media) }));
+            let replaced = cx.background_spawn(async move { share.set_media(media, offer) });
+            self.settling = Some(cx.spawn(async move |this, cx| {
+                replaced.await;
+                let _ = this.update(cx, |this, _| this.interrupts = false);
+            }));
             return;
         }
         if !self.player.state(cx).idle {
@@ -430,6 +479,8 @@ mod tests {
             pixel_format: "p010".into(),
             transfer: "pq".into(),
             audio_stream: Some(2),
+            width: 0,
+            height: 0,
         };
         assert_eq!(media(&state), Some(expected));
         // Without hardware decoding.
@@ -460,6 +511,37 @@ mod tests {
         state.apply("track-list", Node::Array(vec![audio("ac3", 1, false, false), audio("aac", 0, true, true)]));
         let added = media(&state).unwrap();
         assert_eq!((added.audio_codec.as_deref(), added.audio_stream), (Some("ac3"), None));
+    }
+
+    #[test]
+    fn viewers_get_the_subtitles_there_are() {
+        let track = |id: i64, codec: &str, file: Option<&str>| {
+            let mut entries = vec![
+                ("type", "sub".into()),
+                ("id", id.into()),
+                ("selected", (id >= 3).into()),
+                ("codec", codec.into()),
+                ("ff-index", (id + 1).into()),
+                ("lang", "de".into()),
+            ];
+            if let Some(file) = file {
+                entries.extend([("external", true.into()), ("external-filename", file.into())]);
+            }
+            map(&entries)
+        };
+        let mut state = playing(r"C:\a.mkv");
+        let tracks = vec![
+            track(1, "subrip", None),
+            track(2, "subrip", Some("https://example.org/a.srt")),
+            track(3, "ass", Some(r"C:\a.ass")),
+            // Another one can be on at the same time.
+            track(4, "hdmv_pgs_subtitle", None),
+        ];
+        state.apply("track-list", Node::Array(tracks));
+        let offer = offer(&state, Some(720));
+        let found: Vec<_> = offer.subtitles.iter().map(|subtitle| (subtitle.stream, subtitle.file.clone())).collect();
+        assert_eq!(found, [(2, None), (4, Some(r"C:\a.ass".into())), (5, None)]);
+        assert_eq!((offer.subtitle, offer.quality), (Some(1), Some(720)));
     }
 
     #[test]

@@ -62,6 +62,12 @@ An episode of 24 minutes takes about half a second. The numbers are kept in `%LO
 
 Only the current file is reachable, over plain HTTP and without a password. Files that browsers in general can play are served as they are, with range requests. Everything else gets a complete HLS playlist at once, and ffmpeg produces the requested segments in chunks of about a minute. Seeking therefore works right away, and a viewer who leaves costs no more than the current chunk.
 
+Every quality is a stream of its own with the same segments, and all streams share the limits on processes and disk space. "Original" is the file itself where browsers can play it. Otherwise the best version ends at 1080p, as few computers convert 4K HDR fast enough.
+
+Text subtitles become WebVTT. One ffmpeg process converts all tracks of a file at once and the viewer gets the text as it grows, because finding subtitles in a large file means reading all of it. Picture subtitles are burnt in. Each process reads ten seconds more before its first segment, so that a subtitle does not vanish where two chunks meet.
+
+The address of everything below the page contains a random number. Other websites may read what is there, which the players of TVs need, but not the page that says the number.
+
 ## Converting
 
 ffmpeg writes to a temporary file beside the target and renames it at the end, so a cancelled or failed conversion leaves nothing behind and an existing file is never overwritten. All ffmpeg processes belong to a job object that Windows ends together with the app.
