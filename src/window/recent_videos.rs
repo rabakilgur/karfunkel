@@ -294,6 +294,11 @@ fn search(videos: impl Iterator<Item = Video>) -> async_channel::Receiver<Found>
                     log::warn!("{error:#}");
                     continue;
                 }
+                // Removed from the list while its picture was made.
+                if !recent::list().iter().any(|other| other.path == video.path) {
+                    let _ = fs::remove_file(video.picture());
+                    continue;
+                }
                 if sender.try_send(Found::File { path: video.path, there: true, picture: true }).is_err() {
                     return;
                 }
