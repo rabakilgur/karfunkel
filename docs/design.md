@@ -16,7 +16,7 @@ GPUI 0.3.0 uses the non-topmost target itself, which is why `vendor/gpui_rendere
 
 ## Structure
 
-- `crates/core` has everything without an interface: the libmpv binding (loaded at run time), thumbnails, upscaling presets, converting and sharing.
+- `crates/core` has everything without an interface: the libmpv binding (loaded at run time), thumbnails, upscaling presets, converting, sharing and casting.
 - `src` is the app. mpv is the single source of truth: one thread waits for its events, `src/player/state.rs` folds observed properties into a state, and the interface sends commands back. The window follows mpv's `fullscreen`, `ontop` and similar properties, so key bindings and scripts work as in mpv.
 - With hidden controls nothing is redrawn except the video.
 
@@ -86,6 +86,19 @@ Every quality is a stream of its own with the same segments, and all streams sha
 Text subtitles become WebVTT. One ffmpeg process converts all tracks of a file at once and the viewer gets the text as it grows, because finding subtitles in a large file means reading all of it. Picture subtitles are burnt in. Each process reads ten seconds more before its first segment, so that a subtitle does not vanish where two chunks meet.
 
 The address of everything below the page contains a random number. Other websites may read what is there, which the players of TVs need, but not the page that says the number.
+
+## Casting
+
+`crates/core/src/cast.rs` hides Chromecasts and DLNA devices behind one interface. Both fetch the file from the sharing server, which runs for them alone unless the user shares the file as well: then it has no page, and only the TV is told the address. A connection has a thread that tries the versions of a file one after the other, the untouched one first if the device says it can play it.
+
+- **Chromecast**: mDNS finds it, and a TLS connection carries protobuf messages with JSON in them to the default media receiver, Google's own player. Its certificate is not checked, as every device makes its own. The converted version is the same HLS as for browsers, with WebVTT subtitles that can change without loading the video anew.
+- **DLNA**: SSDP finds it, and SOAP requests control it. HLS is rare there, so the converted version is one endless MPEG-TS stream. It cannot be searched, so every jump loads it again from the new position. Subtitles are offered as SRT in the ways that Samsung, LG and Sony look for them, but some TVs show none.
+
+While a TV plays, mpv goes on without sound (`ao=null`) and picture (`vid=no`) as its clock. Everything in the window therefore keeps working, from key bindings to the playlist, chapters and the position to resume at. `Follower` compares mpv and the TV four times a second: what has changed here goes to the TV, and what has changed there comes back. While the TV loads, mpv has to wait. It pauses for that, which `State::hold` keeps from looking like the user's own pause. What a TV changes in mpv, such as the volume, is put back afterwards and never gets into the settings or into what is remembered for a video.
+
+The phone remote is a page of the same server. It asks for the state once a second, its commands need a header that no other website can send, and no website can show it in a frame. Its stop button pauses the video here, as whoever holds the phone may be in another room.
+
+With `KARFUNKEL_SHARE_LOCAL`, a debug build looks for TVs only on this computer and refuses to connect to anything else. `cargo run -p karfunkel-core --example tv` provides two of them that print what they are told.
 
 ## Converting
 

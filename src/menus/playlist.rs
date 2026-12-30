@@ -88,11 +88,11 @@ impl Playlist {
         cx.new(|_| Self { player, room: theme::ROW, scroll, focus, selected, scrolling: None })
     }
 
-    fn play(&self, index: usize, cx: &App) {
+    fn play(&self, index: usize, cx: &mut App) {
         let state = self.player.state(cx);
         if !state.playlist.get(index).is_some_and(|entry| entry.current) {
             self.player.command(&["playlist-play-index", &index.to_string()]);
-            self.player.set("pause", false);
+            self.player.set_paused(false, cx);
         } else if !state.playing() {
             self.player.toggle_pause(cx);
         }

@@ -11,9 +11,9 @@ use gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FontWeight, Global, Role, SharedString, Task,
     Window, div, prelude::*, px,
 };
-use karfunkel_core::share::{Media, Offer, Share, Subtitle};
+use karfunkel_core::share::{Media, Offer, Share, Subtitle, is_local};
 
-use super::{Menu, Page};
+use super::{Menu, Page, cast};
 use crate::{
     icons,
     language::{Text, message, tr},
@@ -22,7 +22,7 @@ use crate::{
         state::{State, TrackKind},
     },
     settings, theme,
-    widgets::{action_row, choice_row, explained, icon, link_row, note_row, qr_code, toggle_row},
+    widgets::{action_row, choice_row, explained, icon, link_row, note_row, qr_code, separator, toggle_row},
     window::toast,
 };
 
@@ -47,6 +47,10 @@ pub struct Sharing {
     /// What is shared or about to be.
     media: Option<Media>,
     offer: Offer,
+    /// Whether the user shares the file with everybody.
+    open: bool,
+    /// Whether a TV needs the server.
+    for_tv: bool,
     /// Whether viewers have to start anew, because it is another file.
     interrupts: bool,
     settling: Option<Task<()>>,
@@ -64,7 +68,7 @@ enum Status {
 }
 
 /// What the server needs to know about the current file, or `None` if it isn't one.
-fn media(state: &State) -> Option<Media> {
+pub fn media(state: &State) -> Option<Media> {
     let text = |name| state.value(name).as_str().map(str::to_owned);
     let codec = |kind| state.own_track(kind).and_then(|track| track.codec.clone());
     // A cover is no video to choose a quality for.
@@ -119,9 +123,14 @@ fn same(before: &Media, now: &Media) -> bool {
     picture && (before.duration > 0.) == (now.duration > 0.) && rest(before) == rest(now)
 }
 
-/// Debug builds started with `KARFUNKEL_SHARE_LOCAL` only listen on this computer, which never makes the Windows firewall ask.
+/// A TV is told the port, so any other will do for it.
+fn listen_for_tv(media: &Media, offer: &Offer, port: u16) -> anyhow::Result<Share> {
+    let listen = |port| listen(media.clone(), offer.clone(), port);
+    listen(port).or_else(|_| listen(other_port(port))).or_else(|_| listen(0))
+}
+
 fn listen(media: Media, offer: Offer, port: u16) -> anyhow::Result<Share> {
-    if cfg!(debug_assertions) && std::env::var_os("KARFUNKEL_SHARE_LOCAL").is_some() {
+    if is_local() {
         return Share::start_at(media, offer, SocketAddrV4::new(Ipv4Addr::LOCALHOST, port));
     }
     Share::start(media, offer, port)
@@ -158,6 +167,8 @@ impl Sharing {
                 status: Status::Off,
                 media: None,
                 offer: Offer::default(),
+                open: false,
+                for_tv: false,
                 interrupts: false,
                 settling: None,
                 starting: None,
@@ -169,8 +180,51 @@ impl Sharing {
         sharing
     }
 
+    /// Whether the server runs, for whomever.
     pub fn on(&self) -> bool {
         matches!(self.status, Status::Starting | Status::On { .. })
+    }
+
+    /// The server and its addresses once it has the current file.
+    pub fn ready(&self, cx: &App) -> Option<(&Arc<Share>, &[String])> {
+        let current = self.media.as_ref().map(|media| &*media.path) == self.player.state(cx).file();
+        match &self.status {
+            Status::On { share, urls } if current && self.settling.is_none() => Some((share, urls)),
+            _ => None,
+        }
+    }
+
+    /// The server's addresses, the most likely one first.
+    pub fn urls(&self) -> &[String] {
+        if let Status::On { urls, .. } = &self.status { urls } else { &[] }
+    }
+
+    /// Why there is no server, if it could not start.
+    pub fn failure(&self) -> Option<&SharedString> {
+        if let Status::Failed(reason) = &self.status { Some(reason) } else { None }
+    }
+
+    /// Starts the server for a TV, or ends it unless the user shares the file as well.
+    pub fn serve_tv(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.for_tv = on;
+        self.run(wanted_port(cx), cx);
+    }
+
+    /// Shares the file with everybody, or ends that.
+    fn set_open(&mut self, open: bool, port: u16, cx: &mut Context<Self>) {
+        self.open = open;
+        self.run(port, cx);
+    }
+
+    /// Starts or ends the server if necessary.
+    fn run(&mut self, port: u16, cx: &mut Context<Self>) {
+        match &self.status {
+            _ if !self.open && !self.for_tv => self.stop(cx),
+            Status::On { share, .. } => share.show_page(self.open),
+            Status::Starting => {}
+            Status::Off | Status::Failed(_) => self.start(port, cx),
+        }
+        cx.notify();
     }
 
     fn start(&mut self, port: u16, cx: &mut Context<Self>) {
@@ -180,6 +234,7 @@ impl Sharing {
         self.interrupts = false;
         self.offer = offer(self.player.state(cx), settings::get(cx).share_quality);
         let offer = self.offer.clone();
+        let for_tv = self.for_tv && !self.open;
         self.status = Status::Starting;
         let stopping = self.stopping.take();
         self.starting = Some(cx.spawn(async move |this, cx| {
@@ -188,19 +243,26 @@ impl Sharing {
             }
             let started = cx
                 .background_spawn(async move {
-                    let share = listen(media, offer, port)?;
+                    let share = if for_tv { listen_for_tv(&media, &offer, port) } else { listen(media, offer, port) }?;
                     let urls = share.urls();
                     anyhow::Ok((Arc::new(share), urls))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.status = match started {
-                    Ok((share, urls)) => Status::On { share, urls },
+                    Ok((share, urls)) => {
+                        share.show_page(this.open);
+                        Status::On { share, urls }
+                    }
                     Err(error) => {
                         log::warn!("sharing: {error:#}");
                         Status::Failed(message(&format!("{error:#}")).into())
                     }
                 };
+                // Whoever wanted it may have changed their mind.
+                if !this.open && !this.for_tv {
+                    this.stop(cx);
+                }
                 cx.notify();
             });
         }));
@@ -251,7 +313,14 @@ impl Sharing {
         if !state.idle && (state.path.is_none() || !state.started) {
             return;
         }
-        let media = media(state);
+        let mut media = media(state);
+        // While a TV plays, the picture is off here, and mpv does not describe it.
+        if let (Some(before), Some(now)) = (&self.media, &mut media)
+            && now.pixel_format.is_empty()
+            && before.path == now.path
+        {
+            (now.pixel_format, now.transfer) = (before.pixel_format.clone(), before.transfer.clone());
+        }
         let offer = offer(state, settings::get(cx).share_quality);
         let same_offer = self.offer == offer;
         self.offer = offer;
@@ -285,13 +354,18 @@ impl Sharing {
         if let Some(media) = self.media.clone() {
             let offer = self.offer.clone();
             if !self.interrupts {
-                return share.set_offer(offer);
+                share.set_offer(offer);
+                self.settling = None;
+                return cx.notify();
             }
             // Ends the live conversion of the last file, which takes a moment.
             let replaced = cx.background_spawn(async move { share.set_media(media, offer) });
             self.settling = Some(cx.spawn(async move |this, cx| {
                 replaced.await;
-                let _ = this.update(cx, |this, _| this.interrupts = false);
+                let _ = this.update(cx, |this, cx| {
+                    (this.interrupts, this.settling) = (false, None);
+                    cx.notify();
+                });
             }));
             return;
         }
@@ -299,6 +373,7 @@ impl Sharing {
             toast::show(tr("Sharing has stopped. Only files on this computer can be shared."), cx);
         }
         drop(share);
+        (self.open, self.for_tv) = (false, false);
         self.stop(cx);
     }
 
@@ -317,7 +392,11 @@ impl Sharing {
 
 /// The row in the gear menu.
 pub fn menu_row(cx: &mut Context<Menu>) -> AnyElement {
-    let value = if sharing(cx).read(cx).on() { tr("On") } else { tr("Off") };
+    let value = match cast::casting(cx).read(cx).name() {
+        Some(name) => name.clone(),
+        None if sharing(cx).read(cx).open => tr("On").into(),
+        None => tr("Off").into(),
+    };
     link_row(
         icons::SHARE,
         tr("Share on the network"),
@@ -338,12 +417,12 @@ fn page(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {
         return page.row(note_row(tr("Only files on this computer can be shared.")));
     };
     let this = sharing.read(cx);
-    let on = this.on();
+    let on = this.open && this.on();
     let toggle = {
         let sharing = sharing.clone();
         move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
             let port = wanted_port(cx);
-            sharing.update(cx, |this, cx| if on { this.stop(cx) } else { this.start(port, cx) });
+            sharing.update(cx, |this, cx| this.set_open(!on, port, cx));
         }
     };
     let page = page
@@ -358,6 +437,7 @@ fn page(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {
         .row(note_row(tr("Anyone on your network can watch this file while sharing is on.")));
     let page = match &this.status {
         Status::Off | Status::Starting => page,
+        Status::On { .. } if !on => page,
         Status::Failed(message) => {
             let other = other_port(this.port);
             page.row(problem(message.clone())).row(action_row(
@@ -365,57 +445,58 @@ fn page(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {
                 tr("Use port {} instead").with(&[&other]),
                 move |_, _, cx| {
                     settings::update(cx, |settings| settings.port = other);
-                    sharing.update(cx, |this, cx| this.start(other, cx));
+                    sharing.update(cx, |this, cx| this.set_open(true, other, cx));
                 },
             ))
         }
-        Status::On { urls, .. } => {
-            let Some((first, others)) = urls.split_first() else {
-                return page
-                    .row(problem(tr("This computer is not connected to a network.")))
-                    .rows(quality_row(&media, cx));
-            };
-            let url = first.clone();
-            let (glyph, label) =
-                if this.copied.is_some() { (icons::CHECK, tr("Copied")) } else { (icons::COPY, tr("Copy address")) };
-            let code = qr_code(first, px(5.)).map(|code| {
-                let tip = tr("Point a phone's camera at this to open the address there.");
-                let code =
-                    explained(code.id("qr-code"), tip).role(Role::Image).aria_label(tr("QR code of the address"));
-                div().flex_none().py(px(6.)).flex().justify_center().child(code)
-            });
-            page.rows(code)
-                .row(
-                    div()
-                        .flex_none()
-                        .px(px(14.))
-                        .py(px(6.))
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .child(
-                            div()
-                                .text_size(px(17.))
-                                .line_height(px(24.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .whitespace_nowrap()
-                                .child(shown(first)),
-                        )
-                        .children(others.iter().map(|url| small(tr("or {}").with(&[&shown(url)]))))
-                        .children(hint(&media).map(small)),
-                )
-                .row(action_row(glyph, label, move |_, _, cx| {
-                    sharing.update(cx, |this, cx| this.copy(url.clone(), cx));
-                }))
-        }
+        Status::On { urls, .. } => address_rows(page, urls, hint(&media), cx),
     };
-    page.rows(quality_row(&media, cx))
+    page.rows(quality_row(&media, cx)).row(separator()).row(cast::menu_row(cx))
+}
+
+/// An address for other devices, as a code and in words.
+pub fn address_rows(page: Page, urls: &[String], hint: Option<Text>, cx: &App) -> Page {
+    let Some((first, others)) = urls.split_first() else {
+        return page.row(problem(tr("This computer is not connected to a network.")));
+    };
+    let (sharing, url) = (sharing(cx).clone(), first.clone());
+    let copied = sharing.read(cx).copied.is_some();
+    let (glyph, label) = if copied { (icons::CHECK, tr("Copied")) } else { (icons::COPY, tr("Copy address")) };
+    let code = qr_code(first, px(5.)).map(|code| {
+        let tip = tr("Point a phone's camera at this to open the address there.");
+        let code = explained(code.id("qr-code"), tip).role(Role::Image).aria_label(tr("QR code of the address"));
+        div().flex_none().py(px(6.)).flex().justify_center().child(code)
+    });
+    page.rows(code)
+        .row(
+            div()
+                .flex_none()
+                .px(px(14.))
+                .py(px(6.))
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .text_size(px(17.))
+                        .line_height(px(24.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .whitespace_nowrap()
+                        .child(shown(first)),
+                )
+                .children(others.iter().map(|url| small(tr("or {}").with(&[&shown(url)]))))
+                .children(hint.map(small)),
+        )
+        .row(action_row(glyph, label, move |_, _, cx| {
+            sharing.update(cx, |this, cx| this.copy(url.clone(), cx));
+        }))
 }
 
 /// Leads to the qualities if the video has more than one.
-fn quality_row(media: &Media, cx: &Context<Menu>) -> Option<AnyElement> {
-    let current = media.quality(settings::get(cx).share_quality, false);
-    (media.qualities(false).len() > 1).then(|| {
+pub fn quality_row(media: &Media, cx: &Context<Menu>) -> Option<AnyElement> {
+    let for_tv = sharing(cx).read(cx).for_tv;
+    let current = media.quality(settings::get(cx).share_quality, for_tv);
+    (media.qualities(for_tv).len() > 1).then(|| {
         link_row(
             icons::PICTURE,
             tr("Quality"),
@@ -430,14 +511,18 @@ fn quality_row(media: &Media, cx: &Context<Menu>) -> Option<AnyElement> {
 fn qualities(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {
     let page = Page::new(tr("Quality"));
     let Some(media) = media(menu.player.state(cx)) else { return page };
-    let current = media.quality(settings::get(cx).share_quality, false);
-    page.rows(media.qualities(false).into_iter().map(|quality| {
-        let on_click = move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
-            settings::update(cx, |settings| settings.share_quality = quality);
-            sharing(cx).clone().update(cx, Sharing::player_changed);
-        };
+    let for_tv = sharing(cx).read(cx).for_tv;
+    let current = media.quality(settings::get(cx).share_quality, for_tv);
+    page.rows(media.qualities(for_tv).into_iter().map(|quality| {
+        let on_click = move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| choose_quality(quality, cx);
         choice_row(quality_name(quality), "", quality == current, on_click)
     }))
+}
+
+/// Changes what viewers get at first, and a TV at once.
+pub fn choose_quality(quality: Option<u32>, cx: &mut App) {
+    settings::update(cx, |settings| settings.share_quality = quality);
+    sharing(cx).clone().update(cx, Sharing::player_changed);
 }
 
 fn quality_name(quality: Option<u32>) -> SharedString {

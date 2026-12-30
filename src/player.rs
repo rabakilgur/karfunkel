@@ -40,7 +40,7 @@ use crate::{
 pub mod replay;
 pub mod state;
 use replay::Replay;
-use state::{OBSERVED, State, TrackKind};
+use state::{Hold, OBSERVED, State, TrackKind};
 
 /// What the interface depends on, whatever the user's `mpv.conf` says.
 const REQUIRED: &[(&str, &str)] = &[
@@ -156,6 +156,17 @@ impl Player {
             .spawn(async move {
                 link.remembered().set_general("speed", speed.into());
                 link.send(Request::Set("speed".into(), speed.into()));
+            })
+            .detach();
+    }
+
+    /// Goes back to the speed from before a TV played, or to that of another video if videos keep their own.
+    pub fn restore_speed(&self, before: f64, same_video: bool, cx: &App) {
+        let link = self.link.clone();
+        cx.background_executor()
+            .spawn(async move {
+                let own = if same_video { None } else { link.remembered().first_value("speed") };
+                link.send(Request::Set("speed".into(), own.unwrap_or(before.into())));
             })
             .detach();
     }
@@ -301,6 +312,33 @@ impl Player {
         }
     }
 
+    /// Whether playback pauses, for what wants more than to change it. `toggle_pause` is for the button.
+    pub fn set_paused(&self, paused: bool, cx: &mut App) {
+        self.state.update(cx, |state, cx| {
+            if state.hold == Hold::No {
+                self.set("pause", paused);
+            } else {
+                state.paused = paused;
+                cx.notify();
+            }
+        });
+    }
+
+    /// Lets mpv wait for a TV, or go on as the user wants it.
+    pub fn hold(&self, held: bool, cx: &mut App) {
+        self.state.update(cx, |state, _| {
+            let waits = matches!(state.hold, Hold::Held { .. } | Hold::Toggled);
+            if held && (!waits || state.hold == Hold::Toggled) {
+                state.hold = Hold::Held { confirmed: false };
+                self.set("pause", true);
+            } else if !held && waits {
+                let confirmed = state.hold == Hold::Held { confirmed: true };
+                state.hold = if confirmed && !state.paused { Hold::Released } else { Hold::No };
+                self.set("pause", state.paused);
+            }
+        });
+    }
+
     /// Starts, pauses, or plays again from the beginning after the end.
     pub fn toggle_pause(&self, cx: &App) {
         if self.state(cx).ended {
@@ -428,6 +466,8 @@ enum Update {
         own: bool,
     },
     SwapChain(Option<SwapChain>),
+    /// Playback is about to go on, whatever it has waited for.
+    Plays,
     FileStarted,
     PlaybackStarted,
     Intro(bool),
@@ -439,12 +479,14 @@ impl Update {
         match self {
             Self::Defaults(defaults) => settings::set_defaults(defaults, cx),
             Self::Property { name, value, own } => {
-                if !own {
+                // Those of a TV are none of the user's settings.
+                if !own && !(state.on_tv && matches!(&*name, "volume" | "mute")) {
                     settings::observe(&name, &value, cx);
                 }
                 state.apply(&name, value);
             }
             Self::SwapChain(swap_chain) => state.swap_chain = swap_chain,
+            Self::Plays => state.hold = Hold::No,
             Self::FileStarted => state.start_file(),
             Self::PlaybackStarted => state.started = true,
             Self::Intro(inside) => state.in_intro = inside,
@@ -602,6 +644,9 @@ impl Link {
         *self.subtitles() = subtitles.into_iter().map(|file| (video_of(&file, &files).to_owned(), file)).collect();
         self.send(Request::Set("autocreate-playlist".into(), if siblings { "same" } else { "no" }.into()));
         self.send(Request::Set("directory-mode".into(), if siblings { "ignore" } else { "auto" }.into()));
+        if let Some(updates) = self.reports.upgrade() {
+            let _ = updates.try_send(Update::Plays);
+        }
         self.send(Request::Set("pause".into(), false.into()));
         for (index, file) in files.into_iter().enumerate() {
             let mode = if index == 0 { "replace" } else { "append" };
@@ -1075,6 +1120,7 @@ fn run(link: &Arc<Link>, settings: &Settings, updates: &Sender<Update>) {
                 // mpv also resumes what was watched to the end, and would only show the last picture.
                 if std::mem::take(&mut watched) {
                     Request::Command(["seek", "0", "absolute+exact"].map(str::to_owned).into()).run(&mpv);
+                    send(Update::Plays);
                     Request::Set("pause".into(), false.into()).run(&mpv);
                 }
                 send(Update::PlaybackStarted);

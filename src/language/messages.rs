@@ -29,6 +29,10 @@ pub const CORE: &[(&str, &str)] = &[
     ("Cannot create a directory for temporary files: {}", "Es lässt sich kein Ordner für temporäre Dateien erstellen: {}"),
     ("could not load {}: LoadLibraryExW failed: {}", "{} lässt sich nicht laden: {}"),
     ("could not load {}: {}", "{} lässt sich nicht laden: {}"),
+    ("the TV does not answer", "er antwortet nicht"),
+    ("the TV answers with something unknown", "er antwortet anders als erwartet"),
+    ("the TV does not start its player", "er startet die Wiedergabe nicht"),
+    ("the TV can't play this file", "er kann diese Datei nicht abspielen"),
     ("mpv could not be created", "Es ist nicht genug Arbeitsspeicher frei"),
 ];
 

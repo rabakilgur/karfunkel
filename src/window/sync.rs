@@ -170,7 +170,7 @@ impl PlayerWindow {
     pub(super) fn stay_awake(&mut self, cx: &App) {
         let state = self.player.state(cx);
         let busy = transcode::converter(cx).read(cx).progress().is_some() || share::sharing(cx).read(cx).on();
-        let awake = (state.playing() || busy, state.playing() && state.moves());
+        let awake = (state.playing() || busy, state.playing() && state.moves() && !state.on_tv);
         if awake != self.awake {
             self.awake = awake;
             native::stay_awake(awake.0, awake.1);

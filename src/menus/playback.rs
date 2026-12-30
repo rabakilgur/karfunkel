@@ -68,7 +68,7 @@ pub fn main(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {
 /// What there is to do with the open file.
 fn file_rows(menu: &Menu, page: Page, cx: &mut Context<Menu>) -> Page {
     let state = menu.player.state(cx);
-    let speed = speed_name(state.speed);
+    let (speed, on_tv) = (speed_name(state.speed), state.on_tv);
     let repeat = sections::repeat_name(state);
     let chapter = sections::current_chapter(state);
     let chapters = (!state.chapters.is_empty())
@@ -81,13 +81,16 @@ fn file_rows(menu: &Menu, page: Page, cx: &mut Context<Menu>) -> Page {
 
     page.row(separator())
         .row(playlist::menu_row(menu, cx))
-        .row(link_row(
-            icons::SPEED,
-            tr("Playback speed"),
-            tr("Plays the video slower or faster, for example to get through a lecture."),
-            speed,
-            cx.listener(|menu, _, _, cx| menu.push(self::speed, cx)),
-        ))
+        // TVs only know the normal speed.
+        .rows((!on_tv).then(|| {
+            link_row(
+                icons::SPEED,
+                tr("Playback speed"),
+                tr("Plays the video slower or faster, for example to get through a lecture."),
+                speed,
+                cx.listener(|menu, _, _, cx| menu.push(self::speed, cx)),
+            )
+        }))
         .rows(chapters.map(|value| {
             let on_click = cx.listener(move |menu: &mut Menu, _, _, cx| {
                 menu.push(sections::chapters, cx);
@@ -129,14 +132,16 @@ fn file_rows(menu: &Menu, page: Page, cx: &mut Context<Menu>) -> Page {
             )
         }))
         .row(separator())
-        .row(action_row(
-            icons::CAMERA,
-            tr("Take a screenshot"),
-            cx.listener(|menu, _, _, cx| {
-                screenshot(&menu.player, cx);
-                menu.close(cx);
-            }),
-        ))
+        .rows((!on_tv).then(|| {
+            action_row(
+                icons::CAMERA,
+                tr("Take a screenshot"),
+                cx.listener(|menu, _, _, cx| {
+                    screenshot(&menu.player, cx);
+                    menu.close(cx);
+                }),
+            )
+        }))
         .rows(transcode::menu_row(menu, cx))
         .row(share::menu_row(cx))
 }

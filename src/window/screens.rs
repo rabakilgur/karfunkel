@@ -6,7 +6,8 @@ use super::PlayerWindow;
 use crate::{
     icons,
     language::tr,
-    menus, theme,
+    menus::{self, cast},
+    theme,
     widgets::{icon, panel, push_button},
 };
 
@@ -66,6 +67,27 @@ impl PlayerWindow {
                     .clone()
                     .map(|artist| div().max_w_full().truncate().text_color(theme::muted()).child(artist)),
             )
+            .into_any_element()
+    }
+
+    /// A TV shows it.
+    pub(super) fn tv_screen(&self, cx: &Context<Self>) -> AnyElement {
+        let status = cast::casting(cx).read(cx).status();
+        centered()
+            .bg(theme::ground())
+            .gap(px(4.))
+            .px(px(32.))
+            .child(icon(icons::TV, 48.).mb(px(16.)).text_color(theme::muted().alpha(0.4)))
+            .child(
+                div()
+                    .max_w_full()
+                    .truncate()
+                    .text_size(px(20.))
+                    .line_height(px(28.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(self.player.state(cx).title.clone()),
+            )
+            .children(status.map(|status| div().max_w_full().truncate().text_color(theme::muted()).child(status)))
             .into_any_element()
     }
 

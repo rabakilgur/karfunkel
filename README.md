@@ -26,6 +26,7 @@ A small video player for Windows 11, built on [mpv](https://mpv.io). It plays wh
 - Play, pause and next in the preview of the taskbar
 - Converting a file to another container, codec or resolution
 - Sharing the current file with browsers on your local network, with subtitles, a choice of qualities and a QR code
+- Playing on a TV with Chromecast or DLNA, with the window or a phone as the remote control
 - In English and German, with a short explanation for every setting
 
 ## Download and run
@@ -79,6 +80,14 @@ These are the most useful keys:
 Sharing is off until you start it. While it is on, other devices on your network can open the address Karfunkel shows and watch the current file in their browser. Files the browser cannot play are converted while they play. Subtitles come along, and a lower quality helps where the Wi-Fi is weak.
 
 Sharing uses plain HTTP and has **no password**. Anyone who can reach your computer on the network can watch the shared file, so only share on networks you trust, and stop sharing when you are done. Windows may ask you to let Karfunkel through the firewall.
+
+### On a TV
+
+"Play on a TV" on the same page of the gear menu lists the Chromecasts and the TVs with DLNA on your network. The video goes on there, at the same position and with its subtitles, and what the TV cannot play is converted while it plays. The window stays the remote control: pausing, jumping, the volume, the next file, subtitles, the sound track and the quality all work as always. When you stop it in the window, the video goes on there at once. When you stop it with a phone or at the TV, it is paused in the window at the same position. Karfunkel has to stay open, as it sends the file.
+
+"Phone remote" shows an address and a QR code for a page with the same buttons, for those on the sofa. It exists while the TV plays, and anyone on your network can use it.
+
+TVs only play at the normal speed, and most of them ignore a subtitle delay and how the subtitles look here.
 
 ## Configuration
 

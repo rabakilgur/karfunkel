@@ -165,7 +165,7 @@ impl Rate {
 impl PlayerWindow {
     pub(super) fn follow_rate(&mut self, cx: &Context<Self>) {
         let state = self.player.state(cx);
-        if !settings::get(cx).match_rate || !self.fullscreen || self.minimized || state.idle {
+        if !settings::get(cx).match_rate || !self.fullscreen || self.minimized || state.idle || state.on_tv {
             return self.rate.want(None);
         }
         let fps = state.number("container-fps");

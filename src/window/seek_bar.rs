@@ -77,7 +77,7 @@ impl SeekBar {
                 bar.dragged = None;
                 if let Some(mut strip) = bar.strip.take() {
                     if strip.is_open() && strip.resume {
-                        bar.player.set("pause", false);
+                        bar.player.set_paused(false, cx);
                     }
                     Self::drop_images(strip.take_frames(), window);
                 }
@@ -265,7 +265,7 @@ impl SeekBar {
         let old = self.strip.take();
         self.strip = Some(Strip::new(duration, time, self.before, resume).with_frames_of(old));
         self.pulse.update(cx, |pulse, _| pulse.quiet = true);
-        self.player.set("pause", true);
+        self.player.set_paused(true, cx);
         // So far, the drag has only gone to keyframes.
         self.player.seek(time, true);
         cx.notify();
@@ -280,7 +280,7 @@ impl SeekBar {
         let resume = resume && strip.resume;
         self.pulse.update(cx, |pulse, _| pulse.quiet = resume);
         if resume {
-            self.player.set("pause", false);
+            self.player.set_paused(false, cx);
         }
         if let Some(thumbnailer) = &self.thumbnailer {
             thumbnailer.request_strip([]);

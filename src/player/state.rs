@@ -100,6 +100,19 @@ pub const OBSERVED: &[&str] = &[
     "volume-max",
 ];
 
+/// Whether mpv pauses only to wait for a TV, which the user does not see. Meanwhile `State::paused` is what they want, and mpv going on by itself means that they have pressed the button.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Hold {
+    #[default]
+    No,
+    /// mpv was told to pause, and has done so if `confirmed`.
+    Held { confirmed: bool },
+    /// The user has pressed the button, so mpv has to be told once more.
+    Toggled,
+    /// mpv was told to go on, but has not yet.
+    Released,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct State {
     /// Counts the files since the start.
@@ -119,7 +132,11 @@ pub struct State {
     pub buffered: Option<f64>,
     pub network: bool,
     pub seekable: bool,
+    /// As the user wants it.
     pub paused: bool,
+    pub hold: Hold,
+    /// A TV shows it, or is about to.
+    pub on_tv: bool,
     /// Playback stopped on the last frame.
     pub ended: bool,
     /// The intro plays, as far as one is known.
@@ -214,6 +231,8 @@ impl Default for State {
             network: false,
             seekable: false,
             paused: false,
+            hold: Hold::No,
+            on_tv: false,
             ended: false,
             in_intro: false,
             buffering: false,
@@ -251,7 +270,7 @@ impl State {
             "demuxer-cache-time" => self.buffered = value.as_f64(),
             "demuxer-via-network" => self.network = flag,
             "seekable" => self.seekable = flag,
-            "pause" => self.paused = flag,
+            "pause" => self.pause_changed(flag),
             "eof-reached" => self.ended = flag,
             "paused-for-cache" => self.buffering = flag,
             "volume" => self.volume = value.as_f64().unwrap_or(self.volume),
@@ -270,6 +289,18 @@ impl State {
             _ => {
                 self.values.insert(name.to_owned(), value);
             }
+        }
+    }
+
+    fn pause_changed(&mut self, paused: bool) {
+        match (self.hold, paused) {
+            (Hold::No, _) => self.paused = paused,
+            (Hold::Held { confirmed: true }, false) => (self.hold, self.paused) = (Hold::Toggled, !self.paused),
+            (Hold::Toggled, true) => (self.hold, self.paused) = (Hold::Held { confirmed: true }, !self.paused),
+            (Hold::Held { .. }, true) => self.hold = Hold::Held { confirmed: true },
+            (Hold::Released, false) => self.hold = Hold::No,
+            // From before the last change.
+            (Hold::Held { .. } | Hold::Toggled, false) | (Hold::Released, true) => {}
         }
     }
 
@@ -398,7 +429,9 @@ impl State {
 
     /// Whether there is a video, rather than only sound with or without a cover.
     pub fn moves(&self) -> bool {
-        !self.idle && self.track(TrackKind::Video).is_some_and(|track| !track.still)
+        // The picture is off here while a TV shows it.
+        let on_tv = || self.own_track(TrackKind::Video).filter(|_| self.on_tv);
+        !self.idle && self.track(TrackKind::Video).or_else(on_tv).is_some_and(|track| !track.still)
     }
 
     /// The width of what is on screen divided by its height, or `None` without a video.
@@ -414,9 +447,9 @@ impl State {
         self.buffering || opens_url
     }
 
-    /// Whether mpv has a picture to show: a video or a cover.
+    /// Whether mpv has a picture to show in the window: a video or a cover.
     pub fn shows_video(&self) -> bool {
-        !self.idle && self.started && self.swap_chain.is_some() && self.track(TrackKind::Video).is_some()
+        !self.idle && !self.on_tv && self.started && self.swap_chain.is_some() && self.track(TrackKind::Video).is_some()
     }
 
     /// The chapter playing at `time`.
@@ -492,6 +525,24 @@ pub fn time_shows(before: f64, after: f64, seconds_per_pixel: f64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waiting_for_a_tv_is_no_pause() {
+        let held = |confirmed, paused| State { hold: Hold::Held { confirmed }, paused, ..State::default() };
+        let apply = |mut state: State, flags: &[bool]| {
+            flags.iter().for_each(|flag| state.apply("pause", (*flag).into()));
+            (state.paused, state.hold)
+        };
+        // The first one is still from before.
+        assert_eq!(apply(held(false, false), &[false, true]), (false, Hold::Held { confirmed: true }));
+        // A press on the button makes mpv go on, whatever it means.
+        assert_eq!(apply(held(true, false), &[false]), (true, Hold::Toggled));
+        assert_eq!(apply(held(true, true), &[false]), (false, Hold::Toggled));
+        assert_eq!(apply(held(true, false), &[false, true]), (false, Hold::Held { confirmed: true }));
+        let released = State { hold: Hold::Released, ..State::default() };
+        assert_eq!(apply(released.clone(), &[true, false]), (false, Hold::No));
+        assert_eq!(apply(released, &[false, true]), (true, Hold::No));
+    }
 
     #[test]
     fn videos_are_as_large_as_they_look() {

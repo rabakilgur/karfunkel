@@ -16,7 +16,7 @@ use windows::Win32::{
 
 use crate::{
     language::tr,
-    menus::{self, Anchor, Menu, Page, share, transcode},
+    menus::{self, Anchor, Menu, Page, cast, share, transcode},
     player::{Player, PlayerEvent},
     settings, startup, theme,
     video_layer::{SwapChain, VideoLayer},
@@ -201,6 +201,7 @@ impl PlayerWindow {
             .detach();
         let sharing = share::Sharing::init(player.clone(), cx);
         cx.observe(&sharing, |this, _, cx| this.stay_awake(cx)).detach();
+        cast::Casting::init(player.clone(), cx);
         cx.on_focus_lost(window, Self::restore_focus).detach();
         let sheet = Sheet::new(player.clone(), cx);
         cx.observe_in(&sheet, window, |this, sheet, window, cx| {
@@ -403,7 +404,8 @@ impl Render for PlayerWindow {
         self.follow_intro(cx);
 
         let state = self.player.state(cx);
-        let (idle, video, started, waiting) = (state.idle, state.shows_video(), state.started, state.waiting());
+        let (idle, video, started, on_tv) = (state.idle, state.shows_video(), state.started, state.on_tv);
+        let waiting = state.waiting() || cast::casting(cx).read(cx).waiting();
         let this = cx.entity().downgrade();
         div()
             .id("player")
@@ -423,7 +425,8 @@ impl Render for PlayerWindow {
             // Everything painted after this collects its blurred areas, and the canvas at the end passes them on.
             .child(canvas(|_, _, _| {}, |_, (), _, cx| cx.default_global::<Blurs>().0.clear()).absolute())
             .when(!idle && !video && !started, |root| root.bg(black()))
-            .when(!idle && !video && started, |root| root.child(self.audio_screen(cx)))
+            .when(!idle && on_tv, |root| root.child(self.tv_screen(cx)))
+            .when(!idle && !video && !on_tv && started, |root| root.child(self.audio_screen(cx)))
             .when(idle, |root| root.child(self.idle_screen(cx)).child(self.idle_controls(window, cx)))
             .when(waiting, |root| root.child(self.buffering(video)))
             .child(self.pulse.clone())

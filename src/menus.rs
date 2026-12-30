@@ -26,6 +26,7 @@ use crate::{
 };
 
 mod audio;
+pub mod cast;
 mod choices;
 mod details;
 mod equalizer;

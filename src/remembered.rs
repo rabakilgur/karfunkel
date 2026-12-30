@@ -7,6 +7,7 @@ use std::{
     env, fs,
     io::ErrorKind,
     path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
 };
 
 use karfunkel_core::mpv::{Mpv, Node};
@@ -36,6 +37,16 @@ const TRACKS: &[&str] = &["options/vid", "options/aid", "options/sid", "audio-de
 /// What mpv stops for, so that nothing of a video gets lost or stays. At `on_load`, tracks would be too early: mpv forgets those chosen by number when the last video had other tracks.
 pub const HOOKS: &[&str] = &["on_load", "on_preloaded", "on_unload", "on_after_end_file"];
 
+/// What casting changes here while a TV plays, without the user having chosen it for the video.
+const CAST: &[&str] = &["speed", "options/vid"];
+
+/// While a TV plays, the video it began with and the speed that had.
+static ON_TV: Mutex<Option<(String, f64)>> = Mutex::new(None);
+
+pub fn on_tv(began_with: Option<(String, f64)>) {
+    *ON_TV.lock().unwrap_or_else(PoisonError::into_inner) = began_with;
+}
+
 type Values = BTreeMap<String, Node>;
 
 #[derive(Default)]
@@ -56,6 +67,12 @@ impl Remembered {
     /// The general value was changed in the settings.
     pub fn set_general(&mut self, name: &str, value: Node) {
         self.general.insert(name.to_owned(), value);
+    }
+
+    /// What the current video starts with, if videos keep their own values.
+    pub fn first_value(&self, name: &str) -> Option<Node> {
+        let (path, _) = self.video.as_ref().filter(|_| self.on)?;
+        read(&file(path)).remove(name).or_else(|| self.general.get(name).cloned())
     }
 
     /// `mpv` is `None` while it still starts.
@@ -111,8 +128,15 @@ impl Remembered {
                 if let Some((path, true)) = &self.video
                     && self.on
                 {
-                    let values = self.general.keys().map(|name| (name.clone(), mpv.get(name))).collect();
+                    let mut values = self.general.keys().map(|name| (name.clone(), mpv.get(name))).collect();
                     let file = file(path);
+                    if let Some((first, speed)) = &*ON_TV.lock().unwrap_or_else(PoisonError::into_inner) {
+                        let mut before = read(&file);
+                        if first == path {
+                            before.insert("speed".into(), (*speed).into());
+                        }
+                        leave_out_tv(&mut values, before);
+                    }
                     if let Err(error) = write(&file, &own(&self.general, values)) {
                         log::error!("{}: {error:#}", file.display());
                     }
@@ -134,6 +158,13 @@ fn own(general: &Values, mut values: Values) -> Values {
         *value != Node::None && !general.get(name).is_some_and(|other| settings::same(other, value))
     });
     values
+}
+
+/// Puts what a TV has changed back to what was remembered before.
+fn leave_out_tv(values: &mut Values, mut before: Values) {
+    for name in CAST {
+        values.insert((*name).to_owned(), before.remove(*name).unwrap_or(Node::None));
+    }
 }
 
 fn apply<'a>(values: impl IntoIterator<Item = (&'a String, &'a Node)>, mpv: &Mpv) {
@@ -200,6 +231,15 @@ mod tests {
         let mut now = values(&[("speed", 1.), ("brightness", 0.), ("hue", 0.)]);
         now.insert("hue".into(), 0_i64.into());
         assert_eq!(own(&general, now), values(&[("brightness", 0.)]), "a neutral value is a choice as well");
+    }
+
+    #[test]
+    fn a_tv_changes_nothing_that_is_remembered() {
+        let general = values(&[("speed", 1.5), ("options/vid", 1.), ("options/aid", 1.)]);
+        let mut now = values(&[("speed", 1.), ("options/aid", 2.)]);
+        now.insert("options/vid".into(), "no".into());
+        leave_out_tv(&mut now, values(&[("speed", 2.)]));
+        assert_eq!(own(&general, now), values(&[("speed", 2.), ("options/aid", 2.)]));
     }
 
     #[test]

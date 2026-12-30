@@ -245,7 +245,9 @@ impl PlayerWindow {
         }
         self.hiding = None;
         // Whatever ends one of these reasons to stay calls `show_controls` again.
+        // The window is a TV's remote control, which has nothing to cover.
         let stay = !self.player.state(cx).playing()
+            || self.player.state(cx).on_tv
             || self.covered(cx)
             || self.seek_bar.read(cx).dragging()
             || Self::pointer_on_controls(window);

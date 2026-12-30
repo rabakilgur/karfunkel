@@ -99,7 +99,8 @@ impl PlayerWindow {
                 settings.pause_unplugged && hears && devices::plays_on(id, *default, &state.text("audio-device"))
             }
         };
-        if pause && state.playing() {
+        // Neither the sound nor the picture is here while a TV plays.
+        if pause && state.playing() && !state.on_tv {
             self.player.set("pause", true);
         }
     }
