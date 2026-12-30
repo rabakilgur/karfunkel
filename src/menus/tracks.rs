@@ -141,6 +141,8 @@ mod tests {
                 still: false,
                 stream: None,
                 height: None,
+                file: None,
+                size: None,
             };
             let (name, details) = describe(&track);
             format!("{name}|{details}")

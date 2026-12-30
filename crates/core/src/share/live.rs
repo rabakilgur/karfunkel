@@ -1,10 +1,10 @@
 //! The live transcode: H.264 and AAC in short segments, made when a viewer asks for them.
 
 use std::{
+    collections::HashMap,
     fmt::Write as _,
     fs::{self, File},
     io::{BufRead, BufReader},
-    ops::Range,
     path::{Path, PathBuf},
     process::{Child, ChildStdout, Command, Stdio},
     sync::{
@@ -17,7 +17,7 @@ use std::{
 
 use anyhow::{Context, Result};
 
-use super::Media;
+use super::{Media, Subtitle, subtitles::Pictures};
 use crate::ffmpeg;
 
 /// The length of a segment in milliseconds. It has to be a multiple of 64 ms, the shortest time with a whole number of AAC frames at 48 kHz: then every ffmpeg process puts the same sound into the same frames.
@@ -33,11 +33,24 @@ const AHEAD: u32 = 3;
 const MAX_PROCESSES: usize = 4;
 /// How many chunks to keep, with up to 90 MB each.
 const MAX_CHUNKS: usize = 16;
+/// Subtitles that appeared up to this much before a process starts are found, in milliseconds.
+const SUBTITLE_MARGIN: u64 = 10_000;
+
+/// One of the streams that can be made of a file.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Variant {
+    /// The height of a 16:9 picture, or `None` for the best one.
+    pub quality: Option<u32>,
+    /// Picture subtitles that become part of the video.
+    pub burnt: Option<Subtitle>,
+}
 
 pub struct Live {
     media: Media,
     directory: PathBuf,
     segments: u32,
+    /// Picture subtitles by their names.
+    pictures: Mutex<HashMap<String, Pictures>>,
     state: Mutex<State>,
     changed: Condvar,
 }
@@ -48,13 +61,14 @@ struct State {
     /// Set once the graphics card failed to decode or encode this file.
     software: bool,
     /// The segments that requests are waiting for.
-    awaited: Vec<u32>,
+    awaited: Vec<(Variant, u32)>,
     chunks: Vec<Chunk>,
 }
 
 /// The segments from one ffmpeg process: `first..next` are complete, `next..end` are to come.
 struct Chunk {
     id: u64,
+    variant: Variant,
     directory: PathBuf,
     first: u32,
     next: u32,
@@ -75,9 +89,9 @@ impl Chunk {
         self.end = self.next;
     }
 
-    /// The segments worth waiting for.
-    fn coming(&self) -> Range<u32> {
-        self.next..self.end.min(self.next + NEAR)
+    /// Whether a segment is worth waiting for.
+    fn will_have(&self, variant: &Variant, index: u32) -> bool {
+        self.variant == *variant && (self.next..self.end.min(self.next + NEAR)).contains(&index)
     }
 }
 
@@ -92,7 +106,7 @@ impl State {
     /// Ends some processes. `which` also gets to know whether a request waits for the process.
     fn end(&mut self, which: impl Fn(&Chunk, bool) -> bool) {
         for chunk in self.chunks.iter_mut().filter(|chunk| chunk.process.is_some()) {
-            let is_awaited = self.awaited.iter().any(|index| chunk.coming().contains(index));
+            let is_awaited = self.awaited.iter().any(|(variant, index)| chunk.will_have(variant, *index));
             if which(chunk, is_awaited) {
                 chunk.finish();
             }
@@ -112,7 +126,14 @@ impl Live {
         let duration = if media.duration.is_finite() { media.duration.clamp(0.0, 86400.0) } else { 0.0 };
         let segments = if duration > 0.0 { ((duration - 0.5) * 1000.0 / SEGMENT as f64).ceil().max(1.0) } else { 0.0 };
         let media = Media { duration, ..media };
-        Self { media, directory, segments: segments as u32, state: Mutex::default(), changed: Condvar::new() }
+        Self {
+            media,
+            directory,
+            segments: segments as u32,
+            pictures: Mutex::default(),
+            state: Mutex::default(),
+            changed: Condvar::new(),
+        }
     }
 
     /// The list of all segments, or `None` if the duration is not known.
@@ -130,20 +151,25 @@ impl Live {
     }
 
     /// Waits for a segment and starts ffmpeg if necessary. `None` if there is no such segment, if it cannot be made, or once `gone` says that the viewer has left.
-    pub fn segment(self: &Arc<Self>, index: u32, gone: impl Fn() -> bool) -> Option<File> {
+    pub fn segment(self: &Arc<Self>, variant: &Variant, index: u32, gone: impl Fn() -> bool) -> Option<File> {
         if index >= self.segments {
             return None;
         }
-        // The first call takes a moment, so it has to come before the lock.
+        // The first calls take a moment, so they have to come before the lock.
         hardware_encoder();
+        let pictures = variant.burnt.as_ref().map(|subtitle| self.pictures(subtitle));
         let mut state = self.lock();
-        state.awaited.push(index);
+        state.awaited.push((variant.clone(), index));
         let mut attempts = 0;
         let file = loop {
             if state.stopped {
                 break None;
             }
-            if let Some(chunk) = state.chunks.iter_mut().find(|chunk| (chunk.first..chunk.next).contains(&index)) {
+            if let Some(chunk) = state
+                .chunks
+                .iter_mut()
+                .find(|chunk| chunk.variant == *variant && (chunk.first..chunk.next).contains(&index))
+            {
                 chunk.viewer = index;
                 chunk.used = Instant::now();
                 break File::open(chunk.directory.join(format!("{index}.ts"))).ok();
@@ -152,13 +178,13 @@ impl Live {
                 break None;
             }
             state.end(|chunk, is_awaited| !is_awaited && chunk.next > chunk.viewer + AHEAD);
-            if !state.chunks.iter().any(|chunk| chunk.coming().contains(&index)) && state.has_room() {
+            if !state.chunks.iter().any(|chunk| chunk.will_have(variant, index)) && state.has_room() {
                 // The second attempt is for a graphics card that turned out not to work.
                 if attempts == 2 {
                     break None;
                 }
                 attempts += 1;
-                if let Err(error) = self.start(&mut state, index) {
+                if let Err(error) = self.start(&mut state, variant, pictures.as_ref(), index) {
                     log::warn!("cannot transcode for sharing: {error:#}");
                     break None;
                 }
@@ -166,11 +192,11 @@ impl Live {
             state =
                 self.changed.wait_timeout(state, Duration::from_millis(100)).unwrap_or_else(PoisonError::into_inner).0;
         };
-        if let Some(position) = state.awaited.iter().position(|&awaited| awaited == index) {
+        if let Some(position) = state.awaited.iter().position(|awaited| *awaited == (variant.clone(), index)) {
             state.awaited.swap_remove(position);
         }
         if file.is_none() {
-            state.end(|chunk, is_awaited| !is_awaited && chunk.coming().contains(&index));
+            state.end(|chunk, is_awaited| !is_awaited && chunk.will_have(variant, index));
         }
         file
     }
@@ -187,7 +213,13 @@ impl Live {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn start(self: &Arc<Self>, state: &mut State, first: u32) -> Result<()> {
+    fn start(
+        self: &Arc<Self>,
+        state: &mut State,
+        variant: &Variant,
+        pictures: Option<&Pictures>,
+        first: u32,
+    ) -> Result<()> {
         static CHUNKS: AtomicU64 = AtomicU64::new(0);
         if state.chunks.len() >= MAX_CHUNKS {
             let oldest = state.chunks.iter().filter(|chunk| chunk.process.is_none()).min_by_key(|chunk| chunk.used);
@@ -195,9 +227,11 @@ impl Live {
                 state.chunks.retain(|chunk| chunk.id != id);
             }
         }
-        let following = state.chunks.iter().map(|chunk| chunk.first).filter(|&other| other > first).min();
+        let same = state.chunks.iter_mut().filter(|chunk| chunk.variant == *variant);
+        let (before, after): (Vec<_>, Vec<_>) = same.partition(|chunk| chunk.first < first);
+        let following = after.iter().map(|chunk| chunk.first).filter(|&other| other > first).min();
         let end = following.unwrap_or(u32::MAX).min(first + CHUNK).min(self.segments);
-        for chunk in state.chunks.iter_mut().filter(|chunk| chunk.first < first) {
+        for chunk in before {
             chunk.end = chunk.end.min(first);
         }
 
@@ -205,12 +239,14 @@ impl Live {
         let directory = self.directory.join(id.to_string());
         fs::create_dir(&directory).context("no directory for the segments")?;
         let mut command = ffmpeg::command();
-        self.add_arguments(&mut command, first, end, if state.software { None } else { hardware_encoder() });
+        let hardware = if state.software { None } else { hardware_encoder() };
+        self.add_arguments(&mut command, variant.quality, pictures, first, end, hardware);
         command.current_dir(&directory).stdout(Stdio::piped()).stderr(File::create(log_file(&directory))?);
         let mut process = ffmpeg::spawn(&mut command).context("ffmpeg did not start")?;
         let output = process.stdout.take().context("ffmpeg has no output")?;
         state.chunks.push(Chunk {
             id,
+            variant: variant.clone(),
             directory,
             first,
             next: first,
@@ -254,7 +290,21 @@ impl Live {
         self.changed.notify_all();
     }
 
-    fn add_arguments(&self, command: &mut Command, first: u32, end: u32, hardware: Option<&str>) {
+    fn pictures(&self, subtitle: &Subtitle) -> Pictures {
+        let mut pictures = self.pictures.lock().unwrap_or_else(PoisonError::into_inner);
+        let prepare = || Pictures::prepare(&self.media.path, self.media.duration, subtitle, &self.directory);
+        pictures.entry(subtitle.id()).or_insert_with(prepare).clone()
+    }
+
+    fn add_arguments(
+        &self,
+        command: &mut Command,
+        quality: Option<u32>,
+        pictures: Option<&Pictures>,
+        first: u32,
+        end: u32,
+        hardware: Option<&str>,
+    ) {
         let from = start(first).saturating_sub(MARGIN);
         let is_last = end == self.segments;
         let to = if is_last { (self.media.duration * 1000.0) as u64 } else { start(end) + MARGIN };
@@ -263,14 +313,26 @@ impl Live {
         let list = |offset: u64| cuts.clone().map(|cut| time(start(cut) - offset)).collect::<Vec<_>>().join(",");
 
         // Transport streams have no index of their keyframes, so ffmpeg has to start looking earlier.
-        let seek = if self.media.container.contains("mpeg") { from.saturating_sub(5000) } else { from };
+        let run_up = if self.media.container.contains("mpeg") { 5000 } else { 0 };
+        let subtitle_margin = if pictures.is_some() { SUBTITLE_MARGIN } else { 0 };
+        let seek = time(from.saturating_sub(run_up.max(subtitle_margin)));
         // The input's own timestamps are kept, so that every process sees the same ones.
         command.args(["-v", "error", "-copyts", "-start_at_zero", "-noaccurate_seek"]);
         if hardware.is_some() {
             command.args(["-hwaccel", "d3d11va"]);
         }
-        command.args(["-ss", &time(seek), "-i"]).arg(&self.media.path);
-        command.args(["-map", "0:V:0?", "-map"]);
+        let inputs = [Some(&self.media.path), pictures.and_then(|pictures| pictures.file.as_ref())];
+        let inputs: Vec<_> = inputs.into_iter().flatten().collect();
+        for (index, input) in inputs.iter().enumerate() {
+            // The subtitles are in the last one.
+            if let Some((width, height)) =
+                pictures.and_then(|pictures| pictures.canvas).filter(|_| index + 1 == inputs.len())
+            {
+                command.args(["-canvas_size:s", &format!("{width}x{height}")]);
+            }
+            command.args(["-ss", &seek, "-i"]).arg(input);
+        }
+        command.args(["-map", if pictures.is_some() { "[video]" } else { "0:V:0?" }, "-map"]);
         command.arg(self.media.audio_stream.map_or("0:a:0?".into(), |index| format!("0:{index}?")));
 
         // A constant frame rate between 10 and 60 puts the frames at the same times in every process. The last picture stays when the sound goes on.
@@ -281,9 +343,10 @@ impl Live {
             _ => String::new(),
         };
         let (from_time, to_time, samples) = (time(from), time(to), from * 48);
+        let (width, height) = frame(quality);
         let video = format!(
             "{rate},tpad=stop=-1:stop_mode=clone,{rate}:start_time={from_time},trim=end={to_time},\
-             scale=w='min(if(gt(dar,1),1920,1080),iw*max(1,sar))':h='min(if(gt(dar,1),1080,1920),ih*max(1,1/sar))'\
+             scale=w='min(if(gt(dar,1),{width},{height}),iw*max(1,sar))':h='min(if(gt(dar,1),{height},{width}),ih*max(1,1/sar))'\
              :force_original_aspect_ratio=decrease:force_divisible_by=2:reset_sar=1:out_range=tv,\
              {tone_mapping}format=yuv420p"
         );
@@ -292,7 +355,20 @@ impl Live {
             "aformat=sample_rates=48000:channel_layouts=stereo,aresample=async=1:first_pts={samples},\
              apad,asetpts=N+{samples},atrim=end={to_time}"
         );
-        command.args(["-vf", &video, "-af", &audio, "-fps_mode", "passthrough"]);
+        match pictures {
+            None => command.args(["-vf", &video]),
+            Some(Pictures { stream, canvas, .. }) => {
+                let input = inputs.len() - 1;
+                let (width, height) = self.media.scaled(quality);
+                // Blu-ray subtitles belong to the full picture with its black bars, which the video may lack. Those of DVDs have the video's own shape.
+                let scale = if canvas.is_some() { format!("-1:{height}") } else { format!("{width}:{height}") };
+                command.arg("-filter_complex").arg(format!(
+                    "[0:V:0]{video}[picture];[{input}:{stream}]scale={scale}[subtitles];\
+                     [picture][subtitles]overlay=(W-w)/2:(H-h)/2:eof_action=pass,format=yuv420p[video]"
+                ))
+            }
+        };
+        command.args(["-af", &audio, "-fps_mode", "passthrough"]);
 
         // Only the forced keyframes may exist, because segments are cut at keyframes. Without B-frames, the sound is cut at the same place, too.
         command.args(match hardware {
@@ -302,7 +378,16 @@ impl Live {
             _ => &["-c:v", "libx264", "-preset", "veryfast", "-forced-idr", "1", "-sc_threshold", "0"],
         });
         command.args(["-force_key_frames", &list(0), "-g", "600", "-bf", "0"]);
-        command.args(["-b:v", "8M", "-maxrate", "12M", "-bufsize", "16M", "-c:a", "aac", "-b:a", "192k"]);
+        // In kilobits per second.
+        let (video, audio) = match quality {
+            Some(..=360) => (800, 96),
+            Some(..=480) => (1500, 128),
+            Some(..=720) => (3000, 128),
+            _ => (8000, 192),
+        };
+        let rate = |kilobits: u32| format!("{kilobits}k");
+        command.args(["-b:v", &rate(video), "-maxrate", &rate(video * 3 / 2), "-bufsize", &rate(video * 2)]);
+        command.args(["-c:a", "aac", "-b:a", &rate(audio)]);
 
         command.args(["-avoid_negative_ts", "disabled", "-f", "stream_segment", "-segment_format", "mpegts"]);
         command.args(["-segment_format_options", "avoid_negative_ts=disabled"]);
@@ -311,6 +396,12 @@ impl Live {
         command.args(["-segment_list", "pipe:1", "-segment_list_type", "flat"]);
         command.args(["-segment_start_number", &first.saturating_sub(1).to_string(), "%d.ts"]);
     }
+}
+
+/// The largest picture of a quality, lying on its side.
+pub fn frame(quality: Option<u32>) -> (u32, u32) {
+    let height = quality.unwrap_or(1080);
+    ((height * 16).div_ceil(9).next_multiple_of(2), height)
 }
 
 fn hardware_encoder() -> Option<&'static str> {
@@ -345,7 +436,7 @@ fn time(milliseconds: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::env;
+    use std::{env, ops::Range};
 
     use super::*;
 
@@ -368,14 +459,17 @@ mod tests {
 
         // A viewer who leaves while waiting, before anything is there.
         let begin = Instant::now();
-        assert!(live.segment(50, || begin.elapsed() > Duration::from_millis(50)).is_none());
+        let variant = &Variant::default();
+        assert!(live.segment(variant, 50, || begin.elapsed() > Duration::from_millis(50)).is_none());
         assert_eq!(status(&live), (0, vec![]));
 
         // Two viewers at different positions at the same time.
         thread::scope(|scope| {
             for first in [0, 32] {
                 let live = &live;
-                scope.spawn(move || (first..first + 10).for_each(|index| drop(live.segment(index, || false).unwrap())));
+                scope.spawn(move || {
+                    (first..first + 10).for_each(|index| drop(live.segment(variant, index, || false).unwrap()))
+                });
             }
         });
         // A process ends by itself after its chunk, although nobody asks for more.
@@ -389,8 +483,14 @@ mod tests {
         assert_eq!(made, [0..CHUNK, 32..32 + CHUNK]);
 
         // The next chunk ends where existing segments begin.
-        (30..33).for_each(|index| drop(live.segment(index, || false).unwrap()));
+        (30..33).for_each(|index| drop(live.segment(variant, index, || false).unwrap()));
         assert!(status(&live).1.contains(&(30..32)));
+
+        // Another quality has segments of its own, and both can go on.
+        let small = Variant { quality: Some(360), ..Variant::default() };
+        let [large, small] = [variant, &small].map(|variant| live.segment(variant, 5, || false).unwrap().metadata());
+        assert!(large.unwrap().len() > small.unwrap().len() * 2);
+        assert!(status(&live).1.contains(&(0..CHUNK)));
 
         live.stop();
         assert_eq!(status(&live), (0, vec![]));

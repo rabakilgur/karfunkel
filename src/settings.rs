@@ -146,6 +146,8 @@ pub struct Settings {
     pub intros: Intros,
     /// Where the current video is shared.
     pub port: u16,
+    /// The quality that viewers of a shared video get at first, or `None` for the best one.
+    pub share_quality: Option<u32>,
     /// The properties from `KEPT` that the user has changed.
     mpv: BTreeMap<String, Node>,
     /// There is a file, but it could not be read. It must not be replaced then.
@@ -170,6 +172,7 @@ impl Default for Settings {
             play_folder: true,
             intros: Intros::Button,
             port: 80,
+            share_quality: None,
             mpv: BTreeMap::new(),
             unread: false,
         }

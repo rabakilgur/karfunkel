@@ -161,12 +161,16 @@ pub struct Track {
     pub channels: Option<String>,
     /// From a file of its own.
     pub external: bool,
+    /// That file, or its address.
+    pub file: Option<String>,
     /// A cover rather than a video.
     pub still: bool,
     /// The number of the stream within its file.
     pub stream: Option<i64>,
     /// In pixels, for videos.
     pub height: Option<i64>,
+    /// How large a video is upright and with square pixels.
+    pub size: Option<(u32, u32)>,
 }
 
 impl Default for State {
@@ -398,11 +402,23 @@ impl Track {
             codec: text("codec"),
             channels: text("demux-channels"),
             external: flag("external"),
+            file: text("external-filename"),
             still: flag("image") || flag("albumart"),
             stream: node.get("ff-index").as_i64(),
             height: node.get("demux-h").as_i64(),
+            size: upright_size(node),
         })
     }
+}
+
+fn upright_size(track: &Node) -> Option<(u32, u32)> {
+    let number = |key| track.get(key).as_f64().filter(|number| *number > 0.);
+    let (width, height) = (number("demux-w")?, number("demux-h")?);
+    let par = number("demux-par").unwrap_or(1.);
+    // The shorter side is stretched, so that no detail is lost.
+    let (width, height) = ((width * par.max(1.)).round() as u32, (height / par.min(1.)).round() as u32);
+    let is_turned = number("demux-rotation").is_some_and(|angle| angle % 180. == 90.);
+    Some(if is_turned { (height, width) } else { (width, height) })
 }
 
 /// Whether moving from one position to another shows on screen: another second in the time, or another pixel on the seek bar.
@@ -413,6 +429,20 @@ pub fn time_shows(before: f64, after: f64, seconds_per_pixel: f64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn videos_are_as_large_as_they_look() {
+        let size = |entries: &[(&str, f64)]| {
+            let entries = entries.iter().map(|(key, value)| ((*key).to_owned(), (*value).into()));
+            upright_size(&Node::Map(entries.collect()))
+        };
+        let dvd = [("demux-w", 720.), ("demux-h", 576.)];
+        assert_eq!(size(&dvd), Some((720, 576)));
+        assert_eq!(size(&[dvd[0], dvd[1], ("demux-par", 64. / 45.)]), Some((1024, 576)));
+        assert_eq!(size(&[dvd[0], dvd[1], ("demux-par", 0.5)]), Some((720, 1152)));
+        assert_eq!(size(&[dvd[0], dvd[1], ("demux-rotation", 270.)]), Some((576, 720)));
+        assert_eq!(size(&[]), None);
+    }
 
     fn applied(name: &str, value: impl Into<Node>) -> State {
         let mut state = State::default();
