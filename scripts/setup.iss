@@ -49,6 +49,12 @@ Source: "{#Stage}\*"; Excludes: "\karfunkel.exe"; DestDir: "{app}"; Flags: ignor
 ; Last, so that an update that fails halfway still counts as the old version and can be repeated.
 Source: "{#Stage}\karfunkel.exe"; DestDir: "{app}"; Flags: ignoreversion
 
+[UninstallDelete]
+; Caches for the graphics card. The settings and the positions to resume at stay.
+Type: filesandordirs; Name: "{localappdata}\{#Name}\rife"
+Type: filesandordirs; Name: "{localappdata}\{#Name}\shaders"
+Type: dirifempty; Name: "{localappdata}\{#Name}"
+
 [Icons]
 Name: "{autoprograms}\{#Name}"; Filename: "{app}\karfunkel.exe"
 Name: "{autodesktop}\{#Name}"; Filename: "{app}\karfunkel.exe"; Tasks: desktopicon
