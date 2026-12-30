@@ -31,6 +31,7 @@ mod details;
 mod equalizer;
 mod picture;
 mod playback;
+mod playlist;
 mod recent;
 mod sections;
 mod settings;
@@ -185,6 +186,18 @@ impl Menu {
         cx.stop_propagation();
     }
 
+    /// How high the popover may get.
+    fn room(&self, window: &Window, cx: &App) -> Pixels {
+        window.viewport_size().height - self.below(cx) - theme::TITLE_BAR - px(4.)
+    }
+
+    /// The space below the popover.
+    fn below(&self, cx: &App) -> Pixels {
+        // The blur only reaches the video, so controls would show through a popover on top of them.
+        let seek_bar = if self.player.state(cx).idle { px(0.) } else { theme::SEEK_BAR };
+        theme::CONTROL_ROW + seek_bar + px(4.)
+    }
+
     fn on_own_button(&self, position: Point<Pixels>, window: &Window) -> bool {
         let size = window.viewport_size();
         self.button().is_some_and(|right| {
@@ -203,10 +216,7 @@ impl Render for Menu {
         let (turns, direction) = self.turn;
 
         let window_size = window.viewport_size();
-        let below = theme::CONTROL_ROW + theme::SEEK_BAR + px(4.);
-        // The blur only reaches the video, so controls would show through a popover on top of them.
-        let below = if self.player.state(cx).idle { theme::CONTROL_ROW + px(4.) } else { below };
-        let room = window_size.height - below - theme::TITLE_BAR - px(4.);
+        let (below, room) = (self.below(cx), self.room(window, cx));
         let target = self.height.as_ref().map(|height| px(height.target()).min(room));
         let height = self.height.as_mut().map(|height| px(height.value(window, cx)).min(room));
 
@@ -313,12 +323,17 @@ fn delay_text(delay: f64) -> String {
 
 /// Lets the user pick files and plays them.
 pub fn open_dialog(player: &Player, cx: &mut App) {
+    let player = player.clone();
+    pick_files(move |files, cx| player.open(files, cx), cx);
+}
+
+fn pick_files(then: impl FnOnce(Vec<String>, &mut App) + 'static, cx: &mut App) {
     let options = gpui::PathPromptOptions { files: true, directories: false, multiple: true, prompt: None };
-    let (picked, player) = (cx.prompt_for_paths(options), player.clone());
+    let picked = cx.prompt_for_paths(options);
     cx.spawn(async move |cx| match picked.await {
         Ok(Ok(Some(files))) if !files.is_empty() => {
             let files = files.iter().map(|file| file.to_string_lossy().into_owned()).collect();
-            cx.update(|cx| player.open(files, cx));
+            cx.update(|cx| then(files, cx));
         }
         Ok(Err(error)) => log::error!("the file dialog failed: {error:#}"),
         _ => {}

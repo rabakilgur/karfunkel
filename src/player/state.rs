@@ -43,6 +43,7 @@ pub const OBSERVED: &[&str] = &[
     "input-bindings",
     "input-ar-delay",
     "input-ar-rate",
+    "playlist",
     "playlist-count",
     "playlist-pos",
     "fullscreen",
@@ -132,6 +133,7 @@ pub struct State {
     pub repeat: bool,
     pub chapters: Vec<Chapter>,
     pub tracks: Vec<Track>,
+    pub playlist: Vec<Entry>,
     pub playlist_count: i64,
     pub fullscreen: bool,
     pub pinned: bool,
@@ -153,6 +155,14 @@ pub struct Step {
 pub struct Chapter {
     pub time: f64,
     pub title: Option<String>,
+}
+
+/// A file of the playlist.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    file: String,
+    title: Option<String>,
+    pub current: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -213,6 +223,7 @@ impl Default for State {
             repeat: false,
             chapters: Vec::new(),
             tracks: Vec::new(),
+            playlist: Vec::new(),
             playlist_count: 0,
             fullscreen: false,
             pinned: false,
@@ -250,6 +261,7 @@ impl State {
             "loop-file" => self.repeat = value.as_str().is_some_and(|value| value != "no") || value.as_i64().is_some(),
             "chapter-list" => self.chapters = value.items().iter().filter_map(Chapter::from_node).collect(),
             "track-list" => self.tracks = value.items().iter().filter_map(Track::from_node).collect(),
+            "playlist" => self.playlist = value.items().iter().filter_map(Entry::from_node).collect(),
             "playlist-count" => self.playlist_count = value.as_i64().unwrap_or(0),
             "fullscreen" => self.fullscreen = flag,
             "ontop" => self.pinned = flag,
@@ -413,6 +425,20 @@ impl State {
     }
 }
 
+impl Entry {
+    fn from_node(node: &Node) -> Option<Self> {
+        let title = node.get("title").as_str().filter(|title| !title.is_empty()).map(str::to_owned);
+        let current = node.get("current").as_bool().unwrap_or(false);
+        Some(Self { file: node.get("filename").as_str()?.to_owned(), title, current })
+    }
+
+    /// The title, or the name of the file without its folder. mpv only learns titles from playlist files and by playing.
+    pub fn name(&self) -> &str {
+        let name = || self.file.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or(&self.file);
+        self.title.as_deref().unwrap_or_else(name)
+    }
+}
+
 impl Chapter {
     fn from_node(node: &Node) -> Option<Self> {
         let title = node.get("title").as_str().filter(|title| !title.is_empty()).map(str::to_owned);
@@ -489,6 +515,21 @@ mod tests {
 
     fn map(entries: &[(&str, Node)]) -> Node {
         Node::Map(entries.iter().map(|(key, value)| ((*key).to_owned(), value.clone())).collect())
+    }
+
+    #[test]
+    fn playlist_entries_have_short_names() {
+        let entry = |file: &str, more: &[(&str, Node)]| map(&[&[("filename", file.into())], more].concat());
+        let state = applied(
+            "playlist",
+            vec![
+                entry(r"C:\Filme\Folge 1.mkv", &[("current", true.into()), ("playing", true.into())]),
+                entry("https://example.org/live/", &[]),
+                entry("b.mkv", &[("title", "Der Film".into())]),
+            ],
+        );
+        let names: Vec<_> = state.playlist.iter().map(|entry| (entry.name(), entry.current)).collect();
+        assert_eq!(names, [("Folge 1.mkv", true), ("live", false), ("Der Film", false)]);
     }
 
     #[test]

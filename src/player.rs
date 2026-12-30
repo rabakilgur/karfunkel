@@ -264,6 +264,16 @@ impl Player {
         self.link.leave_replay(self.state(cx).track(TrackKind::Subtitles).map(|track| track.id));
     }
 
+    /// Adds files to the end of the playlist, and plays them if nothing else does.
+    pub fn add(&self, files: Vec<String>) {
+        // Only these, not the rest of their folder. Of a folder, everything.
+        self.set("autocreate-playlist", "no");
+        self.set("directory-mode", "auto");
+        for file in &files {
+            self.command(&["loadfile", file, "append-play"]);
+        }
+    }
+
     /// Starts, pauses, or plays again from the beginning after the end.
     pub fn toggle_pause(&self, cx: &App) {
         if self.state(cx).ended {

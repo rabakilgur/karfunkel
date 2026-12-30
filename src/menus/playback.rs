@@ -2,7 +2,7 @@
 
 use gpui::{Context, Window};
 
-use super::{Menu, Page, details, open_dialog, sections, settings, share, transcode};
+use super::{Menu, Page, details, open_dialog, playlist, sections, settings, share, transcode};
 use crate::{
     icons,
     language::{number, tr},
@@ -80,6 +80,7 @@ fn file_rows(menu: &Menu, page: Page, cx: &mut Context<Menu>) -> Page {
     let edition = edition.filter(|_| editions.len() > 1);
 
     page.row(separator())
+        .row(playlist::menu_row(menu, cx))
         .row(link_row(
             icons::SPEED,
             tr("Playback speed"),

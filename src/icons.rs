@@ -45,6 +45,7 @@ pub const PLUS: &str = "\u{E710}";
 pub const UNDO: &str = "\u{E7A7}";
 
 pub const LINK: &str = "\u{E71B}";
+pub const PLAYLIST: &str = "\u{E90B}";
 pub const CHAPTERS: &str = "\u{E8FD}";
 pub const EDITION: &str = "\u{E8F1}";
 pub const CAMERA: &str = "\u{E722}";
