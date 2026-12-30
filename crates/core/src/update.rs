@@ -7,14 +7,17 @@ use std::{
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
+    thread,
+    time::Duration,
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use windows::Win32::{
     Security::Cryptography::{
         BCRYPT_ECCPUBLIC_BLOB, BCRYPT_ECDSA_P256_ALG_HANDLE, BCRYPT_ECDSA_PUBLIC_P256_MAGIC, BCRYPT_FLAGS,
-        BCRYPT_KEY_HANDLE, BCRYPT_SHA256_ALG_HANDLE, BCryptDestroyKey, BCryptHash, BCryptImportKeyPair,
-        BCryptVerifySignature,
+        BCRYPT_HASH_HANDLE, BCRYPT_KEY_HANDLE, BCRYPT_SHA256_ALG_HANDLE, BCryptCreateHash, BCryptDestroyHash,
+        BCryptDestroyKey, BCryptFinishHash, BCryptHashData, BCryptImportKeyPair, BCryptVerifySignature,
     },
     System::Threading::CREATE_NO_WINDOW,
 };
@@ -56,29 +59,51 @@ impl Update {
     /// Downloads the setup, unless it is there already, and makes sure that it is the signed one.
     pub fn download(&self) -> Result<PathBuf> {
         let setup = setup();
-        if self.verify(&setup).is_err() {
+        if verify_file(&setup, self.size, &self.hash).is_err() {
             let url = format!("{RELEASES}/download/v{0}/karfunkel-{0}-setup.exe", self.version);
-            let mut child =
-                // Gives up when hardly anything has arrived for half a minute.
-                ffmpeg::spawn(curl(&["--speed-limit", "1000", "--speed-time", "30", &url]).stdout(fs::File::create(&setup)?))?;
-            let mut message = String::new();
-            io::Read::read_to_string(&mut child.stderr.take().context("no pipe")?, &mut message)?;
-            ensure!(child.wait()?.success(), "curl: {}", message.trim());
-            self.verify(&setup)?;
+            fetch(&url, &setup, self.size, &self.hash, &AtomicBool::new(false))?;
         }
         Ok(setup)
     }
 
     /// How much has arrived, from 0 to 1.
     pub fn progress(&self) -> f32 {
-        fs::metadata(setup()).map_or(0., |file| file.len() as f32 / self.size as f32).min(1.)
+        arrived(&setup(), self.size)
     }
+}
 
-    fn verify(&self, setup: &Path) -> Result<()> {
-        ensure!(fs::metadata(setup)?.len() == self.size, "the setup has the wrong size");
-        ensure!(hex(&sha256(&fs::read(setup)?)?) == self.hash, "the setup has the wrong hash");
-        Ok(())
-    }
+/// Downloads a file and makes sure that it is the right one. Setting `cancelled` ends it with an error.
+pub(crate) fn fetch(url: &str, target: &Path, size: u64, hash: &str, cancelled: &AtomicBool) -> Result<()> {
+    let mut child =
+        // Gives up when hardly anything has arrived for half a minute.
+        ffmpeg::spawn(curl(&["--speed-limit", "1000", "--speed-time", "30", url]).stdout(fs::File::create(target)?))?;
+    // Its one short message fits into the pipe, so it never waits for us.
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if cancelled.load(Ordering::Relaxed) {
+            child.kill()?;
+            child.wait()?;
+            bail!("cancelled");
+        }
+        thread::sleep(Duration::from_millis(100));
+    };
+    let mut message = String::new();
+    io::Read::read_to_string(&mut child.stderr.take().context("no pipe")?, &mut message)?;
+    ensure!(status.success(), "curl: {}", message.trim());
+    verify_file(target, size, hash)
+}
+
+/// How much of a file has arrived, from 0 to 1.
+pub(crate) fn arrived(file: &Path, size: u64) -> f32 {
+    fs::metadata(file).map_or(0., |file| file.len() as f32 / size as f32).min(1.)
+}
+
+fn verify_file(file: &Path, size: u64, hash: &str) -> Result<()> {
+    ensure!(fs::metadata(file)?.len() == size, "the download has the wrong size");
+    ensure!(hex(&sha256(&mut fs::File::open(file)?)?) == hash, "the download has the wrong hash");
+    Ok(())
 }
 
 fn setup() -> PathBuf {
@@ -124,7 +149,7 @@ fn numbers(version: &str) -> Result<Vec<u32>> {
     version.split('.').map(|number| number.parse().with_context(|| format!("not a version: {version}"))).collect()
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
@@ -133,16 +158,32 @@ fn bytes(hex: &str) -> Result<Vec<u8>> {
     Ok(digits.chunks(2).map(|pair| pair.iter().fold(0, |byte, digit| byte * 16 + *digit as u8)).collect())
 }
 
-fn sha256(data: &[u8]) -> Result<[u8; 32]> {
+pub(crate) fn sha256(data: &mut impl io::Read) -> Result<[u8; 32]> {
+    let mut handle = BCRYPT_HASH_HANDLE::default();
+    // SAFETY: the first handle stands for the algorithm and is always valid. Windows allocates the object behind the second one.
+    unsafe { BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &mut handle, None, None, 0) }.ok()?;
     let mut hash = [0; 32];
-    // SAFETY: the handle stands for the algorithm and is always valid.
-    unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, data, &mut hash) }.ok()?;
-    Ok(hash)
+    let mut buffer = vec![0; 1 << 20];
+    let result = (|| {
+        loop {
+            let length = data.read(&mut buffer)?;
+            // SAFETY: the handle is open until the end of this function.
+            unsafe {
+                if length == 0 {
+                    return Ok(BCryptFinishHash(handle, &mut hash, 0).ok()?);
+                }
+                BCryptHashData(handle, &buffer[..length], 0).ok()?;
+            }
+        }
+    })();
+    // SAFETY: it is destroyed exactly once.
+    let _ = unsafe { BCryptDestroyHash(handle) };
+    result.map(|()| hash)
 }
 
 /// Fails unless `signature` belongs to `data` and `key`.
 fn verify(data: &[u8], signature: &[u8], key: &[u8]) -> Result<()> {
-    let hash = sha256(data)?;
+    let hash = sha256(&mut &*data)?;
     // A BCRYPT_ECCKEY_BLOB: what kind of key it is, the length of a coordinate, and the point.
     let blob = [&BCRYPT_ECDSA_PUBLIC_P256_MAGIC.to_le_bytes(), &32_u32.to_le_bytes(), key].concat();
     let mut handle = BCRYPT_KEY_HANDLE::default();
@@ -189,10 +230,10 @@ d8f548ec019aaa3fc7c68dc8a2a8985fe8484327e2e13a6a073d9bb76d3981c8dba90403ef816fa8
         let setup = env::temp_dir().join(format!("karfunkel-test-{}.exe", std::process::id()));
         for (content, right) in [("hello", true), ("hallo", false), ("hello!", false)] {
             fs::write(&setup, content).unwrap();
-            assert_eq!(update.verify(&setup).is_ok(), right, "{content}");
+            assert_eq!(verify_file(&setup, update.size, &update.hash).is_ok(), right, "{content}");
         }
         fs::remove_file(&setup).unwrap();
-        assert!(update.verify(&setup).is_err());
+        assert!(verify_file(&setup, update.size, &update.hash).is_err());
     }
 
     #[test]
