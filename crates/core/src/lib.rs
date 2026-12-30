@@ -7,6 +7,7 @@ pub mod intros;
 pub mod mpv;
 pub mod paths;
 pub mod share;
+pub mod speech;
 pub mod thumbnails;
 pub mod transcode;
 pub mod update;
