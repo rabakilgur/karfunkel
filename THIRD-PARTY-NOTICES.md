@@ -18,6 +18,14 @@ New frames for smoother motion come from [rife.cpp](https://github.com/playeriv6
 
 The network is RIFE 4.25 lite from [Practical-RIFE](https://github.com/hzwer/Practical-RIFE) by hzwer, licensed under MIT and trained further by the author of rife.cpp. The licence texts are in `licenses/library-licenses.txt` of the download, below rife.cpp.
 
+## whisper.cpp (speech.exe), Whisper and Silero VAD
+
+Subtitles from speech come from [whisper.cpp](https://github.com/ggml-org/whisper.cpp) 1.9.6 by Georgi Gerganov and others, licensed under MIT, built by the same workflow. `speech.exe` is Karfunkel's own small program around it, [scripts/speech.cpp](https://github.com/rabakilgur/karfunkel/blob/main/scripts/speech.cpp), and contains [Silero VAD](https://github.com/snakers4/silero-vad) 6.2, a network that finds speech, licensed under MIT.
+
+The network that understands speech is [Whisper](https://github.com/openai/whisper) by OpenAI, licensed under MIT. It is not in the download: Karfunkel fetches it from [its own release](https://github.com/rabakilgur/karfunkel/releases/tag/speech-1) when you first create subtitles.
+
+The source code of `speech.exe` is in `third-party-sources.tar` as well, and its licence texts are in `licenses/library-licenses.txt` of the download. That of Whisper is in the release with the network.
+
 ## GPUI
 
 [GPUI](https://github.com/zed-industries/gpui) 0.3.0 by Zed Industries, licensed under Apache-2.0. Karfunkel ships a modified copy of its `gpui_renderer_d3d11` crate; the single change is described in [vendor/README.md](https://github.com/rabakilgur/karfunkel/blob/main/vendor/README.md).

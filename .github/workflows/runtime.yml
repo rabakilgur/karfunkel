@@ -1,4 +1,4 @@
-# Builds libmpv-2.dll, rife.dll and ffmpeg.exe and collects their source. The results are published by hand as the prerelease runtime-<number> (only a prerelease, as the app looks for updates in the latest release): the programs and the model zipped, from where scripts/fetch-runtime.ps1 takes them, and the sources, to which THIRD-PARTY-NOTICES.md links.
+# Builds libmpv-2.dll, rife.dll, ffmpeg.exe and speech.exe and collects their source. The results are published by hand as the prerelease runtime-<number> (only a prerelease, as the app looks for updates in the latest release): the programs and the model zipped, from where scripts/fetch-runtime.ps1 takes them, and the sources, to which THIRD-PARTY-NOTICES.md links.
 name: Runtime
 
 on:
@@ -8,6 +8,8 @@ on:
       - .github/workflows/runtime.yml
       - scripts/build-runtime.sh
       - scripts/build-rife.ps1
+      - scripts/build-speech.sh
+      - scripts/speech.cpp
       - scripts/mpv-rife.patch
       - scripts/fetch-sources.sh
   workflow_dispatch:
@@ -19,7 +21,7 @@ jobs:
   programs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    # Built from FFmpeg-Builds commit a6222845551dbde93de4ada2df6b9e3b0057830a. Only the newest image stays available, so a rebuild needs a newer one and its commit in build-runtime.sh and fetch-sources.sh.
+    # Built from FFmpeg-Builds commit a6222845551dbde93de4ada2df6b9e3b0057830a. Only the newest image stays available, so a rebuild needs a newer one and its commit in build-runtime.sh, fetch-sources.sh and the job `speech`.
     container: ghcr.io/ffmpeg-builds/ffmpeg-builds/win64-gpl@sha256:edc5eadb142cc64aaa824cd8d1ae7e7475393e8e504ab960c0d1fe1b4cf1df84
     defaults:
       run:
@@ -30,6 +32,22 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: programs
+          path: dist/*
+          if-no-files-found: error
+
+  speech:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container: ghcr.io/ffmpeg-builds/ffmpeg-builds/win64-gpl@sha256:edc5eadb142cc64aaa824cd8d1ae7e7475393e8e504ab960c0d1fe1b4cf1df84
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - run: ./scripts/build-speech.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: speech
           path: dist/*
           if-no-files-found: error
 

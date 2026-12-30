@@ -1,0 +1,37 @@
+# Publishes the network that turns speech into text, for the app to download when somebody asks for it (crates/core/src/speech.rs). It never changes, so this runs once for each new one: change the number of the release, the file and the hash here and there.
+# Only a prerelease, as the app looks for updates in the latest release.
+name: Speech model
+
+on:
+  push:
+    branches-ignore: [main]
+    paths:
+      - .github/workflows/speech-model.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE: speech-1
+      MODEL: ggml-small-q8_0.bin
+      REVISION: 5359861c739e955e79d9a303bcbc70fb988958b1
+      SHA256: 49c8fb02b65e6049d5fa6c04f81f53b867b5ec9540406812c643f177317f779f
+    steps:
+      - run: |
+          if gh release view "$RELEASE" > /dev/null 2>&1; then echo "$RELEASE is there already"; exit 0; fi
+          curl -fsSL "https://huggingface.co/ggerganov/whisper.cpp/resolve/$REVISION/$MODEL" -o "$MODEL"
+          sha256sum -c <<< "$SHA256  $MODEL"
+          curl -fsSL https://raw.githubusercontent.com/openai/whisper/v20250625/LICENSE -o LICENSE
+          cat > notes.md << TEXT
+          The network that Karfunkel downloads when you create subtitles from speech. This is not a version of Karfunkel.
+
+          \`$MODEL\` is Whisper by OpenAI, licensed under MIT, in the format of [whisper.cpp](https://github.com/ggml-org/whisper.cpp), unchanged from [ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp/tree/$REVISION) at revision ${REVISION:0:7}.
+          TEXT
+          gh release create "$RELEASE" "$MODEL" LICENSE --prerelease --latest=false --title "Speech model for Karfunkel, number ${RELEASE#speech-}" --notes-file notes.md
