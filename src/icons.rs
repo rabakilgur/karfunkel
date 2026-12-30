@@ -70,4 +70,5 @@ pub const MOTION: &str = "\u{E8B2}";
 pub const HDR: &str = "\u{E706}";
 pub const PLAY_OUTLINE: &str = "\u{E768}";
 pub const EXTERNAL: &str = "\u{E8A7}";
+pub const KEYBOARD: &str = "\u{E765}";
 pub const FOLDER: &str = "\u{E8DE}";

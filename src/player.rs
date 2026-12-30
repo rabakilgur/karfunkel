@@ -12,7 +12,7 @@ use std::{
 
 use anyhow::{Result, anyhow};
 use async_channel::{Receiver, Sender};
-use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Task};
+use gpui::{App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, Task, WeakEntity};
 use karfunkel_core::{
     interpolation,
     mpv::{self, EndReason, Event, Mpv, Node},
@@ -25,7 +25,7 @@ use windows::Win32::{
 };
 
 use crate::{
-    language::tr,
+    language::{message, tr},
     settings::{self, Defaults, Settings},
     startup,
     video_layer::SwapChain,
@@ -152,6 +152,36 @@ impl Player {
             _ => return Task::ready(Err(anyhow!("mpv is not running"))),
         };
         cx.background_executor().spawn(async move { mpv.command(&args.iter().map(String::as_str).collect::<Vec<_>>()) })
+    }
+
+    /// Runs commands that change what keys do, and reads the keys again, as mpv does not say when they change.
+    pub fn bind(&self, commands: &[Vec<String>], cx: &mut App) {
+        let mpv = match &*self.link.connection() {
+            Connection::Ready(mpv) => Some(mpv.clone()),
+            _ => None,
+        };
+        let Some(mpv) = mpv else {
+            return commands.iter().for_each(|command| self.command(command));
+        };
+        let commands = commands.to_vec();
+        let reading = cx.background_executor().spawn(async move {
+            for command in commands {
+                if let Err(error) = mpv.command(&command.iter().map(String::as_str).collect::<Vec<_>>()) {
+                    log::error!("{error:#}");
+                }
+            }
+            mpv.get("input-bindings")
+        });
+        self.state.update(cx, |_, cx| {
+            let read = async move |state: WeakEntity<State>, cx: &mut AsyncApp| {
+                let bindings = reading.await;
+                let _ = state.update(cx, |state, cx| {
+                    state.apply("input-bindings", bindings);
+                    cx.notify();
+                });
+            };
+            cx.spawn(read).detach();
+        });
     }
 
     /// Keeps `audio-device-list` in `state()` from the first call on. Asking Windows for it takes a while, so this waits until somebody wants to see it.
@@ -525,7 +555,9 @@ fn run(link: &Link, settings: &Settings, updates: &Sender<Update>) {
             log::error!("mpv could not start: {error:#}");
             *link.connection() = Connection::Closed;
             send(Update::Property("idle-active".into(), true.into()));
-            send(Update::Event(PlayerEvent::Failed(tr("mpv could not start: {}").with(&[&format!("{error:#}")]))));
+            send(Update::Event(PlayerEvent::Failed(
+                tr("mpv could not start: {}").with(&[&message(&format!("{error:#}"))]),
+            )));
             // The window stays open with the message until the user closes it.
             loop {
                 thread::park();
@@ -638,12 +670,12 @@ fn run(link: &Link, settings: &Settings, updates: &Sender<Update>) {
                     Request::Command(vec!["stop".into()]).run(&mpv);
                 }
                 let name = Path::new(&path).file_name().map_or(path.clone().into(), |name| name.to_string_lossy());
-                send(Update::Event(PlayerEvent::Failed(tr("Can't play {}: {}").with(&[&name, &reason]))));
+                send(Update::Event(PlayerEvent::Failed(tr("Can't play {}: {}").with(&[&name, &message(reason)]))));
             }
             Event::Log { level, prefix, text } => {
                 let text = text.trim();
                 if level == "error" && prefix == "rife" {
-                    send(Update::Event(PlayerEvent::NotSmooth(text.to_owned())));
+                    send(Update::Event(PlayerEvent::NotSmooth(message(text))));
                 }
                 match &*level {
                     "fatal" | "error" => {

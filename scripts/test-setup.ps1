@@ -35,7 +35,8 @@ Assert 'start menu' (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Progra
 Set-Content "$folder\shaders\old.glsl" 'from an older version'
 Set-Content $program 'an older version'
 Assert-Refused 'no update during a conversion' $setup 'converting'
-Invoke-Silently $setup
+Invoke-Silently $setup '/LANG=de'
+Assert 'it speaks German' ((Get-ItemProperty 'HKCU:\Software\Karfunkel\Capabilities').ApplicationDescription -eq 'Ein kleiner Videoplayer')
 Assert 'an update goes to the same folder' ((Get-Item $program).Length -gt 1MB)
 Assert 'and clears old files' (-not (Test-Path "$folder\shaders\old.glsl"))
 

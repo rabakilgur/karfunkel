@@ -15,7 +15,7 @@ use karfunkel_core::share::{Media, Share};
 use super::{Menu, Page};
 use crate::{
     icons,
-    language::{Text, tr},
+    language::{Text, message, tr},
     player::{
         Player,
         state::{State, TrackKind},
@@ -161,7 +161,7 @@ impl Sharing {
                     Ok((share, urls)) => Status::On { share, urls },
                     Err(error) => {
                         log::warn!("sharing: {error:#}");
-                        Status::Failed(format!("{error:#}").into())
+                        Status::Failed(message(&format!("{error:#}")).into())
                     }
                 };
                 cx.notify();

@@ -107,7 +107,7 @@ fn link(
         .into_any_element()
 }
 
-fn note(text: Text) -> AnyElement {
+pub(super) fn note(text: Text) -> AnyElement {
     div()
         .flex_none()
         .px(px(14.))
@@ -230,9 +230,8 @@ impl SettingsPanel {
                     Some(step),
                     cx.processor(|panel, step: u32, _, cx| {
                         settings::update(cx, |settings| settings.seek_step = step);
-                        for command in settings::get(cx).seek_keys() {
-                            panel.player.command(&command);
-                        }
+                        let keys = settings::get(cx).seek_keys();
+                        panel.player.bind(&keys, cx);
                     }),
                 ),
             )

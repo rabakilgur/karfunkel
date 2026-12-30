@@ -1,6 +1,9 @@
 //! What is known about the player, folded from mpv's properties.
 
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 
 use karfunkel_core::mpv::Node;
 
@@ -290,11 +293,22 @@ impl State {
     /// What a key does in mpv, both as `input.conf` writes them.
     pub fn binding(&self, key: &str) -> Option<&str> {
         let priority = |binding: &&Node| binding.get("priority").as_i64();
-        let bindings =
-            self.value("input-bindings").items().iter().filter(|binding| binding.get("key").as_str() == Some(key));
+        // Those of mpv's statistics, lists and console only last while they are open.
+        let lasting = |binding: &&Node| {
+            !matches!(binding.get("section").as_str(), Some("input_forced_stats" | "input_forced_console"))
+        };
+        let bindings = self.value("input-bindings").items().iter().filter(lasting);
+        let bindings = bindings.filter(|binding| binding.get("key").as_str() == Some(key));
         // The one with the highest priority counts, and none below zero.
         let active = bindings.max_by_key(priority).filter(|binding| priority(binding) >= Some(0));
         active.and_then(|binding| binding.get("cmd").as_str())
+    }
+
+    /// The keys that do something, each with its command.
+    pub fn bindings(&self) -> impl Iterator<Item = (&str, &str)> {
+        let mut seen = HashSet::new();
+        let keys = self.value("input-bindings").items().iter().filter_map(|binding| binding.get("key").as_str());
+        keys.filter(move |key| seen.insert(*key)).filter_map(|key| Some((key, self.binding(key)?)))
     }
 
     /// Whether a key closes mpv.
@@ -583,7 +597,7 @@ mod tests {
         let binding = |key: &str, command: &str, priority: i64| {
             map(&[("key", key.into()), ("cmd", command.into()), ("priority", priority.into())])
         };
-        let state = applied(
+        let mut state = applied(
             "input-bindings",
             Node::Array(vec![
                 binding("q", "quit", 1),
@@ -598,6 +612,17 @@ mod tests {
         assert!(!state.quits("x"));
         assert_eq!(state.binding("Q"), Some("show-text no"));
         assert_eq!(state.binding("ESC"), None);
+        let bindings: Vec<_> = state.bindings().filter(|(key, _)| ["q", "Q", "ESC"].contains(key)).collect();
+        assert_eq!(bindings, [("q", "quit"), ("Q", "show-text no")]);
+
+        let forced = map(&[
+            ("key", "q".into()),
+            ("cmd", "script-binding stats/exit".into()),
+            ("priority", 9_i64.into()),
+            ("section", "input_forced_stats".into()),
+        ]);
+        state.apply("input-bindings", Node::Array(vec![forced]));
+        assert_eq!(state.binding("q"), None, "only while the statistics are open");
     }
 
     #[test]

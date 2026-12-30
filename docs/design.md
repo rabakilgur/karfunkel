@@ -22,7 +22,9 @@ GPUI 0.3.0 uses the non-topmost target itself, which is why `vendor/gpui_rendere
 
 ## Language
 
-The English text in the code is the key of its translation: `tr("Off")` marks it, also in constants, and it becomes German when it is shown. All German texts are in one table, `src/language/german.rs`. A test reads the sources and fails for a text without an entry, an entry nobody uses, and a text that is not marked. `crates/core` stays English, and the app translates what it says.
+The English text in the code is the key of its translation: `tr("Off")` marks it, also in constants, and it becomes German when it is shown. All German texts are in one table, `src/language/german.rs`. A test reads the sources and fails for a text without an entry, an entry nobody uses, and a text that is not marked. `crates/core` stays English, as do mpv and RIFE; `language::message` translates what they say with the patterns in `src/language/messages.rs`, and whatever fits none of them stays as it is.
+
+The shortcuts page reads the bindings mpv really uses, leaves out keys the window never sends, and names their commands with the table in `src/menus/settings/shortcuts.rs`. A new key needs a line there; without one, it appears under "Other commands".
 
 ## Smooth motion
 

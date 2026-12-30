@@ -1,4 +1,4 @@
-; The installer. package.ps1 builds it: ISCC /DVersion=<version> /DStage=<folder with the program> /O<output folder> setup.iss
+﻿; The installer. package.ps1 builds it: ISCC /DVersion=<version> /DStage=<folder with the program> /O<output folder> setup.iss
 ;
 ; Installs for the current user, so nothing asks for an administrator. Started again, also by the app's own update, it replaces the program without asking anything.
 
@@ -35,6 +35,22 @@ CloseApplications=yes
 RestartApplications=no
 ; Stopped halfway, an update would leave files of two versions.
 AllowCancelDuringInstall=no
+; The first time that of Windows, or English. Later the same as before.
+ShowLanguageDialog=no
+
+[Languages]
+Name: en; MessagesFile: "compiler:Default.isl"
+Name: de; MessagesFile: "compiler:Languages\German.isl"
+
+[CustomMessages]
+en.MediaFile=Media file
+de.MediaFile=Mediendatei
+en.About=A small video player
+de.About=Ein kleiner Videoplayer
+en.StillConverting={#Name} is still converting a file. Run this setup again when it is done.
+de.StillConverting={#Name} konvertiert noch eine Datei. Bitte das Setup danach noch einmal starten.
+en.CloseWindows=Close all windows of {#Name} first.
+de.CloseWindows=Bitte zuerst alle Fenster von {#Name} schließen.
 
 [Tasks]
 Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
@@ -62,12 +78,12 @@ Name: "{autodesktop}\{#Name}"; Filename: "{app}\karfunkel.exe"; Tasks: desktopic
 
 [Registry]
 ; "Open with", and the list of programs in Settings > Apps > Default apps.
-Root: HKCU; Subkey: "Software\Classes\{#Name}.Media"; ValueType: string; ValueData: "Media file"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\{#Name}.Media"; ValueType: string; ValueData: "{cm:MediaFile}"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\{#Name}.Media\DefaultIcon"; ValueType: string; ValueData: """{app}\karfunkel.exe"",0"
 Root: HKCU; Subkey: "Software\Classes\{#Name}.Media\shell\open\command"; ValueType: string; ValueData: """{app}\karfunkel.exe"" ""%1"""
 Root: HKCU; Subkey: "Software\{#Name}"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\{#Name}\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#Name}"
-Root: HKCU; Subkey: "Software\{#Name}\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "A small video player"
+Root: HKCU; Subkey: "Software\{#Name}\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "{cm:About}"
 Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#Name}"; ValueData: "Software\{#Name}\Capabilities"; Flags: uninsdeletevalue
 #define Rest Types + " "
 #define Type
@@ -98,14 +114,14 @@ begin
   // Named by the program, as is the one below.
   Result := not CheckForMutexes('Local\Karfunkel is converting');
   if not Result then
-    SuppressibleMsgBox('{#Name} is still converting a file. Run this setup again when it is done.', mbError, MB_OK, IDOK);
+    SuppressibleMsgBox(CustomMessage('StillConverting'), mbError, MB_OK, IDOK);
 end;
 
 function InitializeUninstall: Boolean;
 begin
   Result := True;
   while Result and CheckForMutexes('Local\Karfunkel is running') do
-    Result := SuppressibleMsgBox('Close all windows of {#Name} first.', mbError, MB_RETRYCANCEL, IDCANCEL) = IDRETRY;
+    Result := SuppressibleMsgBox(CustomMessage('CloseWindows'), mbError, MB_RETRYCANCEL, IDCANCEL) = IDRETRY;
 end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;

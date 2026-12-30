@@ -27,7 +27,7 @@ mod controls;
 mod input;
 mod intro;
 mod jump;
-mod keys;
+pub mod keys;
 mod native;
 mod pulse;
 mod screens;

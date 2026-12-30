@@ -6,7 +6,7 @@ use gpui::{App, AppContext as _, Context, Entity, EntityId, Global, SharedString
 use karfunkel_core::transcode::{AudioCodec, Container, Job, Options, Progress, Quality, VideoCodec};
 
 use crate::{
-    language::tr,
+    language::{message, tr},
     player::{
         Player,
         state::{State, TrackKind},
@@ -323,7 +323,7 @@ impl Convert {
                     (this.job, this.output) = (Some(job), output);
                     cx.notify();
                 }
-                Err(error) => this.finish(Phase::Failed(format!("{error:#}").into()), cx),
+                Err(error) => this.finish(Phase::Failed(message(&format!("{error:#}")).into()), cx),
             });
             while let Ok(progress) = updates.recv().await {
                 let _ = this.update(cx, |this, cx| this.progressed(progress, cx));
@@ -342,7 +342,7 @@ impl Convert {
             }
             Progress::Done => self.finish(Phase::Done, cx),
             Progress::Cancelled => self.finish(Phase::Choosing, cx),
-            Progress::Failed(message) => self.finish(Phase::Failed(message.into()), cx),
+            Progress::Failed(reason) => self.finish(Phase::Failed(message(&reason).into()), cx),
         }
     }
 

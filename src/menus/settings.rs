@@ -1,7 +1,8 @@
 //! The settings panel: a list of categories and the options of the chosen one.
 
 use gpui::{
-    Animation, AnimationExt as _, App, Context, Render, Role, ScrollHandle, SharedString, Window, div, prelude::*, px,
+    Animation, AnimationExt as _, App, Context, KeyDownEvent, Render, Role, ScrollHandle, SharedString, Window, div,
+    point, prelude::*, px,
 };
 
 use crate::{
@@ -14,6 +15,7 @@ use crate::{
 };
 
 mod pages;
+mod shortcuts;
 
 /// Narrower windows only show the icons of the categories.
 const ROOM_FOR_NAMES: f32 = 560.;
@@ -39,16 +41,18 @@ enum Category {
     Audio,
     Subtitles,
     Sharing,
+    Shortcuts,
     About,
 }
 
-const CATEGORIES: [(Category, &str, Text); 7] = [
+const CATEGORIES: [(Category, &str, Text); 8] = [
     (Category::General, icons::MENU, tr("General")),
     (Category::Playback, icons::PLAY_OUTLINE, tr("Playback")),
     (Category::Video, icons::VIDEO, tr("Video")),
     (Category::Audio, icons::BOOST, tr("Audio")),
     (Category::Subtitles, icons::SUBTITLES, tr("Subtitles")),
     (Category::Sharing, icons::SHARE, tr("Sharing")),
+    (Category::Shortcuts, icons::KEYBOARD, tr("Shortcuts")),
     (Category::About, icons::INFO, tr("About")),
 ];
 
@@ -58,6 +62,23 @@ struct SettingsPanel {
     /// The title and the mpv property whose language is being chosen.
     choosing: Option<(Text, &'static str)>,
     scroll: ScrollHandle,
+}
+
+impl SettingsPanel {
+    /// Scrolls, as not every page has something for the focus to go to.
+    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let (offset, page, end) = (self.scroll.offset(), self.scroll.bounds().size.height, -self.scroll.max_offset().y);
+        let y = match &*event.keystroke.key {
+            "pageup" => offset.y + page,
+            "pagedown" => offset.y - page,
+            "home" => px(0.),
+            "end" => end,
+            _ => return,
+        };
+        self.scroll.set_offset(point(offset.x, y.clamp(end, px(0.))));
+        cx.stop_propagation();
+        cx.notify();
+    }
 }
 
 impl Render for SettingsPanel {
@@ -92,6 +113,9 @@ impl Render for SettingsPanel {
                 .on_click(cx.listener(move |panel, _, _, cx| {
                     (panel.category, panel.choosing) = (category, None);
                     panel.scroll.set_offset(Default::default());
+                    if category == Category::Shortcuts {
+                        panel.player.bind(&[], cx);
+                    }
                     cx.notify();
                 }))
                 .child(icon(glyph, 16.))
@@ -108,10 +132,12 @@ impl Render for SettingsPanel {
             (_, Category::Audio) => self.audio(cx),
             (_, Category::Subtitles) => self.subtitles(cx),
             (_, Category::Sharing) => Self::sharing(cx),
+            (_, Category::Shortcuts) => self.shortcuts(cx),
             (_, Category::About) => self.about(cx),
         };
         let page = SharedString::from(format!("{}-{:?}", self.category as usize, self.choosing));
         div()
+            .on_key_down(cx.listener(Self::key_down))
             .size_full()
             .flex()
             .child(

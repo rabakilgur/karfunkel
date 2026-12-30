@@ -30,7 +30,7 @@ Settings > About shows when there is a newer version and installs it. Karfunkel 
 
 ## Keyboard shortcuts
 
-Tab moves between the buttons, and the Menu key or Shift+F10 opens the menu. The other keys are mpv's defaults.
+Settings > Shortcuts lists all keys, including those of your own `input.conf`. These are the most useful ones:
 
 | Key | Action |
 | --- | --- |
@@ -54,6 +54,8 @@ Tab moves between the buttons, and the Menu key or Shift+F10 opens the menu. The
 | f | Fullscreen |
 | Esc | Leave fullscreen |
 | Enter | Skip the intro while only that button is shown, otherwise next file |
+| Tab | Next button |
+| Menu key, Shift+F10 | Open the menu |
 | q | Quit |
 
 ## Sharing
