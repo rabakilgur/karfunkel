@@ -81,7 +81,7 @@ An episode of 24 minutes takes about half a second. The numbers are kept in `%LO
 
 Only the current file is reachable, over plain HTTP and without a password. Files that browsers in general can play are served as they are, with range requests. Everything else gets a complete HLS playlist at once, and ffmpeg produces the requested segments in chunks of about a minute. Seeking therefore works right away, and a viewer who leaves costs no more than the current chunk.
 
-Every quality is a stream of its own with the same segments, and all streams share the limits on processes and disk space. "Original" is the file itself where browsers can play it. Otherwise the best version ends at 1080p, as few computers convert 4K HDR fast enough.
+Every quality is a stream of its own with the same segments, and all streams share the limits on processes and disk space. They have names instead of numbers of lines, because a film without its black bars has fewer lines than its category says; the size next to the name is the real one. "Source resolution" is the file itself where browsers can play it, and otherwise a conversion in the same size, up to 4096 × 2304. As few computers convert 4K HDR fast enough, a conversion starts in Full HD until somebody chooses more. A TV always gets a conversion in Full HD at most, because few TVs play larger H.264.
 
 Text subtitles become WebVTT. One ffmpeg process converts all tracks of a file at once and the viewer gets the text as it grows, because finding subtitles in a large file means reading all of it. Picture subtitles are burnt in. Each process reads ten seconds more before its first segment, so that a subtitle does not vanish where two chunks meet.
 

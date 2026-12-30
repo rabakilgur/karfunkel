@@ -34,7 +34,7 @@ const NEAR: u32 = 4;
 /// While one viewer waits, the processes of others end if they are more than this many segments ahead. Those viewers have enough buffered to not notice.
 const AHEAD: u32 = 3;
 const MAX_PROCESSES: usize = 4;
-/// How many chunks to keep, with up to 90 MB each.
+/// How many chunks to keep, with up to 90 MB each in Full HD and 270 MB in 4K.
 const MAX_CHUNKS: usize = 16;
 /// Subtitles that appeared up to this much before a process starts are found, in milliseconds.
 const SUBTITLE_MARGIN: u64 = 10_000;
@@ -42,7 +42,7 @@ const SUBTITLE_MARGIN: u64 = 10_000;
 /// One of the streams that can be made of a file.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Variant {
-    /// The height of a 16:9 picture, or `None` for the best one.
+    /// The height of a 16:9 picture, or `None` for the video's own size.
     pub quality: Option<u32>,
     /// Picture subtitles that become part of the video.
     pub burnt: Option<Subtitle>,
@@ -446,6 +446,8 @@ impl Live {
             Some(..=360) => (800, 96),
             Some(..=480) => (1500, 128),
             Some(..=720) => (3000, 128),
+            _ if self.media.is_larger_than(1440) && quality.is_none_or(|height| height > 1440) => (25_000, 192),
+            _ if self.media.is_larger_than(1080) && quality.is_none_or(|height| height > 1080) => (14_000, 192),
             _ => (8000, 192),
         };
         let rate = |kilobits: u32| format!("{kilobits}k");
@@ -461,10 +463,9 @@ impl Live {
     }
 }
 
-/// The largest picture of a quality, lying on its side.
+/// The largest picture of a quality, lying on its side. Without one, it is the largest that browsers and graphics cards can handle in H.264.
 pub fn frame(quality: Option<u32>) -> (u32, u32) {
-    let height = quality.unwrap_or(1080);
-    ((height * 16).div_ceil(9).next_multiple_of(2), height)
+    quality.map_or((4096, 2304), |height| ((height * 16).div_ceil(9).next_multiple_of(2), height))
 }
 
 fn hardware_encoder() -> Option<&'static str> {

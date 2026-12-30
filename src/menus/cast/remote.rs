@@ -73,13 +73,14 @@ fn describe_playlist(playlist: &[Entry]) -> Value {
     playlist.iter().map(|entry| json!({ "name": entry.name(), "current": entry.current })).collect()
 }
 
-/// What the page has to know. `qualities` are those of the file, if it has any, and the current one.
+/// What the page has to know. `qualities` are those of the file with their sizes, and `quality` is the current one.
 pub fn describe(
     state: &State,
     time: f64,
     tv: &str,
     waits: bool,
-    qualities: Option<(Vec<Option<u32>>, Option<u32>)>,
+    qualities: &[(Option<u32>, String)],
+    quality: Option<u32>,
 ) -> Value {
     let tracks = |kind| {
         let tracks = state.tracks.iter().filter(|track| track.kind == kind);
@@ -87,7 +88,6 @@ pub fn describe(
             .map(|track| json!({ "id": track.id, "name": tracks::describe(track).0, "selected": track.selected }))
             .collect::<Value>()
     };
-    let (qualities, quality) = qualities.unwrap_or_default();
     json!({
         "tv": tv,
         "title": state.title,
@@ -157,7 +157,8 @@ mod tests {
 
         state.apply("path", r"C:\Users\me\Film.mkv".into());
         state.apply("volume", 130.0.into());
-        let described = describe(&state, 1.5, "TV", false, None);
+        let described = describe(&state, 1.5, "TV", false, &[(None, "3840 × 1744".into())], None);
+        assert_eq!(described["qualities"], json!([[null, "3840 × 1744"]]));
         assert_eq!((&described["volume"], &described["time"]), (&json!(100.0), &json!(1.5)));
         assert!(!described.to_string().contains("Users"));
     }

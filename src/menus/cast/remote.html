@@ -275,7 +275,7 @@
         subtitles: "Untertitel",
         audio: "Ton",
         quality: "Qualität",
-        original: "Original",
+        qualities: { null: "Originalauflösung", 360: "Niedrig" },
         off: "Aus",
         time: "Position",
         volume: "Lautstärke",
@@ -296,7 +296,7 @@
         subtitles: "Subtitles",
         audio: "Audio",
         quality: "Quality",
-        original: "Original",
+        qualities: { null: "Source resolution", 360: "Low" },
         off: "Off",
         time: "Position",
         volume: "Volume",
@@ -379,7 +379,8 @@
         $("audio").hidden = state.audio.length < 2;
         fill("audio", tracks("audio"), selected("audio"));
         $("quality").hidden = state.qualities.length < 2;
-        fill("quality", state.qualities.map((height) => [height ?? "", height ? `${height}p` : text.original]), state.quality);
+        const names = { 1080: "Full HD", 720: "HD", 480: "SD", ...text.qualities };
+        fill("quality", state.qualities.map(([height, size]) => [height ?? "", names[height] + (size && ` (${size})`)]), state.quality);
         showTime();
       }
 

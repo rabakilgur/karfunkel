@@ -490,7 +490,7 @@ fn unusual_files_are_transcoded() {
         // Too small for hardware encoders.
         ("tiny.mkv", "testsrc2=s=64x48:d=6 -c:v ffv1", "mkv", "64x48"),
         ("wide pixels.mkv", "testsrc2=s=721x575:d=6 -vf setsar=64/45 -c:v ffv1", "mkv", "1024x574"),
-        ("tall.mkv", "testsrc2=s=2160x3840:d=6:r=10 -c:v mpeg2video", "mkv", "1080x1920"),
+        ("tall.mkv", "testsrc2=s=2160x3840:d=6:r=10 -c:v mpeg2video", "mkv", "2160x3840"),
         ("late.ts", "testsrc2=s=640x360:d=6 -c:v mpeg2video -g 100 -output_ts_offset 5000", "mpegts", "640x360"),
     ];
     thread::scope(|scope| {
@@ -747,8 +747,12 @@ fn the_page_knows_the_offer() {
         serde_json::from_str::<serde_json::Value>(&config).unwrap()
     };
     let before = config(&share);
-    assert_eq!(before["qualities"], serde_json::json!(["original", "720", "480", "360"]));
-    assert_eq!((&before["quality"], &before["subtitle"]), (&"480".into(), &"3".into()));
+    let qualities = [["original", "1920 × 1080"], ["720", "1280 × 720"], ["480", "852 × 480"], ["360", "640 × 360"]];
+    assert_eq!(before["qualities"], serde_json::json!(qualities));
+    assert_eq!(
+        (&before["quality"], &before["converted"], &before["subtitle"]),
+        (&"480".into(), &"480".into(), &"3".into())
+    );
     assert_eq!(before["subtitles"].as_array().unwrap().len(), 2);
     assert_eq!(before["subtitles"][0]["title"], "</script>{{title}}");
     assert_eq!(before["file"][0], share.file().0);
@@ -763,7 +767,7 @@ fn the_page_knows_the_offer() {
     // Nothing can be burnt in without the live conversion.
     share.set_media(Media { duration: 0.0, ..media }, offer);
     let without = config(&share);
-    assert_eq!(without["qualities"], serde_json::json!(["original"]));
+    assert_eq!(without["qualities"], serde_json::json!([["original", "1920 × 1080"]]));
     assert_eq!(without["subtitles"].as_array().unwrap().len(), 1);
 }
 

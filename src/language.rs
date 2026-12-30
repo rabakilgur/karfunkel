@@ -177,6 +177,7 @@ mod tests {
 
     /// What looks like a text but is the same in every language.
     const NAMES: &[&str] = &[
+        "Full HD",
         "Atmos",
         "Closed captions",
         "Deutsch",

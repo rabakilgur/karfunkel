@@ -11,7 +11,7 @@ use gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FontWeight, Global, Role, SharedString, Task,
     Window, div, prelude::*, px,
 };
-use karfunkel_core::share::{Media, Offer, Share, Subtitle, is_local};
+use karfunkel_core::share::{self, Media, Offer, Share, Subtitle, is_local};
 
 use super::{Menu, Page, cast};
 use crate::{
@@ -515,18 +515,26 @@ fn qualities(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {
     let current = media.quality(settings::get(cx).share_quality, for_tv);
     page.rows(media.qualities(for_tv).into_iter().map(|quality| {
         let on_click = move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| choose_quality(quality, cx);
-        choice_row(quality_name(quality), "", quality == current, on_click)
+        choice_row(quality_name(quality), media.size(quality), quality == current, on_click)
     }))
 }
 
 /// Changes what viewers get at first, and a TV at once.
 pub fn choose_quality(quality: Option<u32>, cx: &mut App) {
-    settings::update(cx, |settings| settings.share_quality = quality);
+    settings::update(cx, |settings| settings.share_quality = quality.or(Some(share::SOURCE)));
     sharing(cx).clone().update(cx, Sharing::player_changed);
 }
 
 fn quality_name(quality: Option<u32>) -> SharedString {
-    quality.map_or_else(|| tr("Original").into(), |height| format!("{height}p").into())
+    match quality {
+        None => tr("Source resolution").into(),
+        Some(2160..) => "4K".into(),
+        Some(1440..) => "QHD".into(),
+        Some(1080..) => "Full HD".into(),
+        Some(720..) => "HD".into(),
+        Some(480..) => "SD".into(),
+        Some(_) => tr("Low").into(),
+    }
 }
 
 /// Browsers add the slash at the end themselves.

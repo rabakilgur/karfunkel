@@ -35,8 +35,14 @@ pub use self::{
     subtitles::Subtitle,
 };
 
-/// The qualities to choose from besides the best one, as heights of a 16:9 picture.
-pub const QUALITIES: [u32; 4] = [1080, 720, 480, 360];
+/// The qualities to choose from besides the video's own size, as heights of a 16:9 picture.
+pub const QUALITIES: [u32; 6] = [2160, 1440, 1080, 720, 480, 360];
+
+/// To be wanted as a quality: the video's own size, even if a computer has to be fast to convert it.
+pub const SOURCE: u32 = u32::MAX;
+
+/// The best quality that most computers can convert to while somebody watches.
+const EASY: u32 = 1080;
 
 /// Tells DLNA devices that a file is streamed, and that the connection may stand still while it is paused.
 pub const DLNA_FLAGS: &str = "DLNA.ORG_FLAGS=01700000000000000000000000000000";
@@ -73,7 +79,7 @@ pub struct Media {
 /// What viewers can choose from, and what they get without choosing.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Offer {
-    /// `None` for the best one, which is also taken if the video does not have this one.
+    /// `None` for the best one that does not take a fast computer. If the video does not have this one, it is the best one of all.
     pub quality: Option<u32>,
     pub subtitles: Vec<Subtitle>,
     /// The index of those that are on at first.
@@ -178,6 +184,9 @@ impl Share {
         let burnt = shown.filter(|subtitle| subtitle.is_picture() && media.width > 0);
         // Unlike browsers, a TV may play a large file as it is, and decides that itself.
         let untouched = media.quality(quality, true).is_none();
+        // Few TVs play a conversion above Full HD, not even if it is so little larger that the list leaves Full HD out.
+        let converted = media.converted_quality(quality.filter(|&quality| quality <= EASY));
+        let converted = converted.or((media.scale(Some(EASY)) < 1.0).then_some(EASY));
         let texts: Vec<_> = offer.subtitles.iter().filter(|subtitle| subtitle.is_text()).collect();
         // TVs play the first sound track, as browsers do.
         let first_sound = media.audio_stream.is_none_or(|index| index <= 1);
@@ -188,9 +197,7 @@ impl Share {
             is_video: media.width > 0,
             file: (untouched && burnt.is_none() && first_sound).then(|| (shared.file_url(), media.content_type())),
             plays_in_browsers: media.plays_in_browsers(),
-            stream: self
-                .stream(media.quality(quality, false), burnt)
-                .map(|playlist| playlist.replace("index.m3u8", "")),
+            stream: self.stream(converted, burnt).map(|playlist| playlist.replace("index.m3u8", "")),
             subtitles: texts
                 .iter()
                 .enumerate()
@@ -310,8 +317,9 @@ fn page(shared: &Shared) -> String {
         "file": plays_file.then(|| [shared.file_url(), format!("{}{codec}", media.content_type())]),
         "live": has_live.then(|| shared.live_url()),
         "texts": shared.texts_url(),
-        "qualities": media.qualities(false).into_iter().map(quality_name).collect::<Vec<_>>(),
+        "qualities": media.qualities(false).into_iter().map(|it| [quality_name(it), media.size(it)]).collect::<Vec<_>>(),
         "quality": quality_name(media.quality(offer.quality, false)),
+        "converted": quality_name(media.converted_quality(offer.quality)),
         "subtitles": subtitles.collect::<Vec<_>>(),
         "subtitle": selected.map(Subtitle::id),
     });
@@ -392,30 +400,57 @@ impl Media {
         if !(self.duration.is_finite() && self.duration > 0.0) {
             return vec![None];
         }
-        let lower = QUALITIES.into_iter().filter(|&quality| self.is_larger_than(quality)).map(Some);
-        // The conversion ends at 1080p, so a larger video that needs it is not there in its own size.
-        let has_original = for_tv || self.plays_in_browsers() || !self.is_larger_than(QUALITIES[0]);
-        has_original.then_some(None).into_iter().chain(lower).collect()
+        // A TV may play a large file as it is, but few TVs play a conversion above Full HD.
+        let most = if for_tv { EASY } else { QUALITIES[0] };
+        let lower = QUALITIES.into_iter().filter(|&quality| quality <= most && self.is_larger_than(quality)).map(Some);
+        // A conversion in a larger size would not play.
+        let has_source = for_tv || self.plays_in_browsers() || self.scale(None) == 1.0;
+        has_source.then_some(None).into_iter().chain(lower).collect()
     }
 
     /// The quality that viewers get if they are to start with `wanted`.
     pub fn quality(&self, wanted: Option<u32>, for_tv: bool) -> Option<u32> {
-        let qualities = self.qualities(for_tv);
+        if for_tv {
+            wanted.filter(|_| self.qualities(true).contains(&wanted))
+        } else if wanted.is_none() && self.plays_in_browsers() {
+            None
+        } else {
+            self.converted_quality(wanted)
+        }
+    }
+
+    /// The same if the video has to be converted, as for a browser that cannot play the file or for picture subtitles.
+    fn converted_quality(&self, wanted: Option<u32>) -> Option<u32> {
+        let wanted = wanted.or(Some(EASY));
+        let qualities = self.qualities(false);
         if qualities.contains(&wanted) { wanted } else { qualities[0] }
     }
 
+    /// The size of the picture in a quality, as people write it. Empty if it is unknown.
+    pub fn size(&self, quality: Option<u32>) -> String {
+        if self.width == 0 || self.height == 0 {
+            return String::new();
+        }
+        let (width, height) = if quality.is_some() { self.scaled(quality) } else { (self.width, self.height) };
+        format!("{width} × {height}")
+    }
+
+    /// Whether a quality is worth choosing. One that is hardly smaller than the video is not.
     fn is_larger_than(&self, quality: u32) -> bool {
-        let (long, short) = live::frame(Some(quality));
-        self.width.max(self.height) > long || self.width.min(self.height) > short
+        self.scale(Some(quality)) <= 0.9
+    }
+
+    /// How much smaller a converted version is, at most 1.
+    fn scale(&self, quality: Option<u32>) -> f64 {
+        let (long, short) = live::frame(quality);
+        let (width, height) = (f64::from(self.width.max(1)), f64::from(self.height.max(1)));
+        (f64::from(long) / width.max(height)).min(f64::from(short) / width.min(height)).min(1.0)
     }
 
     /// The size of the picture in a converted version.
     fn scaled(&self, quality: Option<u32>) -> (u32, u32) {
-        let (long, short) = live::frame(quality);
-        let (width, height) = (f64::from(self.width.max(1)), f64::from(self.height.max(1)));
-        let scale = (f64::from(long) / width.max(height)).min(f64::from(short) / width.min(height)).min(1.0);
-        let even = |length: f64| ((length * scale / 2.0) as u32 * 2).max(2);
-        (even(width), even(height))
+        let even = |length: u32| ((f64::from(length) * self.scale(quality) / 2.0) as u32 * 2).max(2);
+        (even(self.width), even(self.height))
     }
 
     /// Whether browsers in general can play the file as it is. When unsure, no.
@@ -560,9 +595,12 @@ mod tests {
             ..media("a.mp4", MP4, Some(video), Some("aac"))
         };
         for (width, height, expected) in [
-            (3840, 2160, &[1080, 720, 480, 360][..]),
+            (3840, 2160, &[1440, 1080, 720, 480, 360][..]),
             // Without its black bars, this one is still a 4K film.
-            (3840, 1600, &[1080, 720, 480, 360]),
+            (3840, 1744, &[1440, 1080, 720, 480, 360]),
+            // Hardly larger than 4K and Full HD, which are left out.
+            (4096, 1716, &[1440, 1080, 720, 480, 360]),
+            (1998, 1080, &[720, 480, 360]),
             (1920, 800, &[720, 480, 360]),
             (1080, 1920, &[720, 480, 360]),
             (1440, 1080, &[720, 480, 360]),
@@ -571,16 +609,41 @@ mod tests {
             (0, 0, &[]),
         ] {
             let expected = expected.iter().copied().map(Some);
-            let original = video(width, height, "h264").qualities(false);
-            assert!(original.into_iter().eq([None].into_iter().chain(expected.clone())), "{width}x{height}");
-            // Converted, a 4K video becomes smaller.
-            let converted = video(width, height, "hevc").qualities(false);
-            let own_size = (width.max(height) <= 1920).then_some(None);
-            assert!(converted.into_iter().eq(own_size.into_iter().chain(expected)), "{width}x{height}");
+            // The same for a file that has to be converted.
+            for codec in ["h264", "hevc"] {
+                let qualities = video(width, height, codec).qualities(false);
+                assert!(qualities.into_iter().eq([None].into_iter().chain(expected.clone())), "{width}x{height}");
+            }
         }
+        // Browsers can't play so large a conversion.
+        assert_eq!(video(7680, 4320, "h264").qualities(false)[..2], [None, Some(2160)]);
+        assert_eq!(video(7680, 4320, "hevc").qualities(false)[..2], [Some(2160), Some(1440)]);
+
+        // Converting in a size above Full HD has to be chosen, as it takes a fast computer.
+        let film = video(3840, 1744, "hevc");
+        assert_eq!(film.quality(None, false), Some(1080));
+        assert_eq!(film.quality(Some(SOURCE), false), None);
+        assert_eq!(film.quality(Some(1440), false), Some(1440));
+        assert_eq!(video(3840, 1744, "h264").quality(None, false), None);
+        assert_eq!(video(3840, 1744, "h264").converted_quality(None), Some(1080));
+        assert_eq!(video(3840, 1744, "h264").converted_quality(Some(SOURCE)), None);
+        assert_eq!(video(1280, 720, "hevc").quality(Some(1080), false), None);
+        assert_eq!(video(7680, 4320, "hevc").quality(Some(SOURCE), false), Some(2160));
+
+        // A TV gets the file as it is, or no more than Full HD.
+        assert_eq!(film.qualities(true), [None, Some(1080), Some(720), Some(480), Some(360)]);
+        for (wanted, expected) in [(None, None), (Some(SOURCE), None), (Some(1440), None), (Some(720), Some(720))] {
+            assert_eq!(film.quality(wanted, true), expected);
+        }
+
+        let sizes = film.qualities(false).into_iter().map(|quality| film.size(quality));
+        let expected = ["3840 × 1744", "2560 × 1162", "1920 × 872", "1280 × 580", "854 × 386", "640 × 290"];
+        assert!(sizes.eq(expected));
+        assert_eq!(video(0, 0, "hevc").size(None), "");
         assert_eq!(video(1920, 800, "h264").scaled(Some(720)), (1280, 532));
         assert_eq!(video(1080, 1920, "h264").scaled(Some(480)), (480, 852));
         assert_eq!(video(320, 240, "h264").scaled(None), (320, 240));
+        assert_eq!(film.scaled(None), (3840, 1744));
     }
 
     #[test]

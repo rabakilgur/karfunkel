@@ -104,6 +104,7 @@
         locale: "de",
         subtitles: "Untertitel",
         quality: "Qualität",
+        qualities: { original: "Originalauflösung", 360: "Niedrig" },
         off: "Aus",
         track: "Spur",
         failed: "Diese Datei kann nicht abgespielt werden oder wird nicht mehr freigegeben. Laden Sie die Seite neu, um es noch einmal zu versuchen.",
@@ -112,11 +113,13 @@
         locale: "en",
         subtitles: "Subtitles",
         quality: "Quality",
+        qualities: { original: "Source resolution", 360: "Low" },
         off: "Off",
         track: "Track",
         failed: "This file cannot be played, or is no longer shared. Reload the page to try again.",
       };
       const text = navigator.language.toLowerCase().startsWith("de") ? german : english;
+      const QUALITIES = { 2160: "4K", 1440: "QHD", 1080: "Full HD", 720: "HD", 480: "SD", ...text.qualities };
       const HLS = "application/vnd.apple.mpegurl";
 
       const video = document.querySelector("video");
@@ -127,7 +130,9 @@
       const byId = new Map(config.subtitles.map((subtitle) => [subtitle.id, subtitle]));
       let subtitle = config.subtitle ?? "";
       let quality = config.quality;
-      // Pairs of address and type, tried one after the other.
+      // The quality if the file itself does not play. In a high source resolution that takes a fast computer, so somebody has to choose it.
+      let converted = config.converted;
+      // Address, type and quality, tried one after the other.
       let sources = [];
       let type = "";
       let position = 0;
@@ -153,8 +158,8 @@
         leave();
         const burnt = byId.get(subtitle)?.isPicture;
         sources = [];
-        if (config.file && !burnt && quality === "original") sources.push(config.file);
-        if (config.live) sources.push([config.live + quality + (burnt ? "+" + subtitle : "") + "/index.m3u8", HLS]);
+        if (config.file && !burnt && quality === "original") sources.push([...config.file, quality]);
+        if (config.live) sources.push([config.live + converted + (burnt ? "+" + subtitle : "") + "/index.m3u8", HLS, converted]);
         video.hidden = false;
         message.hidden = true;
         next();
@@ -169,8 +174,9 @@
           message.hidden = false;
           return;
         }
-        const [url, kind] = sources.shift();
+        const [url, kind, shown] = sources.shift();
         type = kind;
+        qualityList.value = shown;
         // Only iPhones lack this, and they play the stream on their own.
         if (kind === HLS && window.MediaSource) return stream(url);
         if (!video.canPlayType(type)) return next();
@@ -321,14 +327,14 @@
         tracks.set(subtitle.id, track);
       });
       fill("subtitles", subtitleList, [["", text.off], ...config.subtitles.map(({ id, name }) => [id, name])], subtitle);
-      const qualities = config.qualities.map((name) => [name, name === "original" ? "Original" : `${name}p`]);
+      const qualities = config.qualities.map(([name, size]) => [name, QUALITIES[name] + (size && ` (${size})`)]);
       fill("quality", qualityList, qualities, quality);
       subtitleList.onchange = () => {
         chooseSubtitle(subtitleList.value);
         release(subtitleList);
       };
       qualityList.onchange = () => {
-        quality = qualityList.value;
+        quality = converted = qualityList.value;
         change();
         release(qualityList);
       };

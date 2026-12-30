@@ -13,6 +13,7 @@ use gpui::{AnyElement, App, AppContext as _, Context, Entity, Global, SharedStri
 use karfunkel_core::{
     cast::{Action, Cast, Device, End, Follower, Here, Network, Order, Phase, Report, Search, Source, Status},
     mpv::Node,
+    share::Media,
 };
 
 use self::remote::{Board, Wish};
@@ -472,13 +473,18 @@ impl Casting {
         let Some(session) = &self.session else { return };
         let state = self.player.state(cx);
         let media = share::media(state);
-        let quality = settings::get(cx).share_quality;
+        let wanted = settings::get(cx).share_quality;
+        let sizes = |media: &Media| {
+            let qualities = media.qualities(true).into_iter();
+            qualities.map(|quality| (quality, media.size(quality))).collect::<Vec<_>>()
+        };
         session.board.set_state(remote::describe(
             state,
             self.player.time(),
             &session.name,
             session.waits(),
-            media.as_ref().map(|media| (media.qualities(true), media.quality(quality, true))),
+            &media.as_ref().map(sizes).unwrap_or_default(),
+            media.as_ref().and_then(|media| media.quality(wanted, true)),
         ));
     }
 

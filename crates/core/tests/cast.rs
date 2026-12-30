@@ -14,7 +14,7 @@ use std::{
 use karfunkel_core::{
     cast::{Cast, Device, End, Network, Order, Phase, Report, Search, Status},
     ffmpeg,
-    share::{Media, Offer, Share, Subtitle},
+    share::{Media, Offer, SOURCE, Share, Subtitle},
 };
 use tv::Tv;
 
@@ -349,10 +349,17 @@ fn tvs_get_large_files_as_they_are() {
         height: 2160,
         ..Media::default()
     };
-    let share = Share::start_at(media, Offer::default(), SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let share = Share::start_at(media.clone(), Offer::default(), SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
     let source = |quality| share.source("Film".into(), quality);
     assert!(source(None).file.is_some() && source(None).stream.unwrap().ends_with("/1080/"), "{:?}", source(None));
+    // Few TVs play a conversion above Full HD, even if the source resolution is chosen.
+    let source_resolution = source(Some(SOURCE));
+    assert!(source_resolution.file.is_some() && source_resolution.stream.unwrap().ends_with("/1080/"));
     assert!(source(Some(1080)).file.is_none() && source(Some(1080)).stream.unwrap().ends_with("/1080/"));
+    // Also if it is only a little larger, so that Full HD is not in the list.
+    share.set_media(Media { width: 2048, height: 1080, ..media }, Offer::default());
+    assert!(source(None).stream.unwrap().ends_with("/1080/"));
+    assert!(source(Some(720)).stream.unwrap().ends_with("/720/"));
 }
 
 #[test]

@@ -161,7 +161,7 @@ pub struct Settings {
     pub lock_ratio: bool,
     /// Where the current video is shared.
     pub port: u16,
-    /// The quality that viewers of a shared video get at first, or `None` for the best one.
+    /// The quality that viewers of a shared video get at first, or `None` for the best one that does not take a fast computer to convert to.
     pub share_quality: Option<u32>,
     /// The properties from `KEPT` that the user has changed.
     mpv: BTreeMap<String, Node>,
