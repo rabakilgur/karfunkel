@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use crate::{language::Language, player::Player};
 
 /// The mpv properties that are remembered once the user changes them in the app, in the order they are applied.
-const KEPT: &[&str] = &[
+pub const KEPT: &[&str] = &[
     // The volume can only be above the default limit once that is raised.
     "volume-max",
     "volume",
@@ -134,6 +134,8 @@ pub struct Settings {
     pub language: Language,
     /// Whether the start screen shows the last videos.
     pub show_recent: bool,
+    /// Whether speed, picture, tracks and delays belong to the video they were changed for.
+    pub remember_videos: bool,
     pub quality: Quality,
     pub upscaling: Upscaling,
     pub interpolation: Interpolation,
@@ -174,6 +176,7 @@ impl Default for Settings {
             maximized: false,
             language: Language::System,
             show_recent: true,
+            remember_videos: false,
             quality: Quality::Standard,
             upscaling: Upscaling::default(),
             interpolation: Interpolation::Off,
@@ -322,7 +325,7 @@ fn filter(label: &str, graph: Option<String>) -> Vec<String> {
 }
 
 /// mpv sends whole numbers as either type.
-fn same(a: &Node, b: &Node) -> bool {
+pub fn same(a: &Node, b: &Node) -> bool {
     match (a.as_f64(), b.as_f64()) {
         (Some(a), Some(b)) => a == b,
         _ => a == b,
@@ -525,6 +528,7 @@ mod tests {
             maximized: true,
             language: Language::German,
             show_recent: false,
+            remember_videos: true,
             quality: Quality::High,
             upscaling: Upscaling { upscaler: Upscaler::Fsrcnnx8, chroma: ChromaUpscaler::KrigBilateral, sharpen: 0.5 },
             even_loudness: true,

@@ -105,6 +105,9 @@ const ACTIONS: &[(Text, &[(&str, Text)])] = &[
         ("cycle ontop", tr("Keep on top")),
         ("script-binding select/context-menu", tr("Open the menu")),
         (FOCUS, tr("To the next button")),
+        (REMOVE_ENTRY, tr("Remove the chosen entry from the playlist or the start screen")),
+        (ENTRY_UP, tr("Move the chosen entry of the playlist up")),
+        (ENTRY_DOWN, tr("Move the chosen entry of the playlist down")),
         ("show-progress", tr("Show the position")),
         ("show-text ${playlist}", tr("Show the queue")),
         ("show-text ${track-list}", tr("Show all tracks")),
@@ -140,12 +143,18 @@ const ACTIONS: &[(Text, &[(&str, Text)])] = &[
 /// Stands for what the window does by itself.
 const FOCUS: &str = "focus-next";
 const SKIP_INTRO: &str = "skip-intro";
-const OWN: [(&str, &str); 5] = [
+const REMOVE_ENTRY: &str = "remove-entry";
+const ENTRY_UP: &str = "entry-up";
+const ENTRY_DOWN: &str = "entry-down";
+const OWN: [(&str, &str); 8] = [
     ("MBTN_LEFT", "cycle pause"),
     ("MBTN_LEFT_DBL", "cycle fullscreen"),
     ("MBTN_RIGHT", "script-binding select/context-menu"),
     ("ENTER", SKIP_INTRO),
     ("TAB", FOCUS),
+    ("DEL", REMOVE_ENTRY),
+    ("Alt+UP", ENTRY_UP),
+    ("Alt+DOWN", ENTRY_DOWN),
 ];
 /// They change how a command runs and what mpv shows about it, not what it does.
 const PREFIXES: [&str; 8] =
@@ -328,6 +337,9 @@ mod tests {
             "Window: Fullscreen: Double-click",
             "Window: Open the menu: Right-click",
             "Window: To the next button: Tab",
+            "Window: Remove the chosen entry from the playlist or the start screen: Del",
+            "Window: Move the chosen entry of the playlist up: Alt+↑",
+            "Window: Move the chosen entry of the playlist down: Alt+↓",
         ];
         assert_eq!(page(&[]), own);
         assert_eq!(page(&[("MBTN_LEFT", "ignore"), ("KP1", "quit"), ("DEL", "script-binding osc/visibility")]), own);
@@ -357,6 +369,9 @@ mod tests {
             "Picture: More contrast: 2",
             "Window: Fullscreen: Double-click",
             "Window: Open the menu: Right-click",
+            "Window: Remove the chosen entry from the playlist or the start screen: Del",
+            "Window: Move the chosen entry of the playlist up: Alt+↑",
+            "Window: Move the chosen entry of the playlist down: Alt+↓",
             "Other commands: script-binding mine/hello: Y",
             "Other commands: seek 50 absolute-percent: X",
             "Other commands: show-text ${path}: Tab",

@@ -111,3 +111,10 @@ For a release, push the tag `v<version>`, wait for the draft, run `scripts/sign-
 ## Settings
 
 `%APPDATA%\Karfunkel\settings.json` holds what was changed in the app. It is applied on top of the user's `mpv.conf` in the same folder, and anything untouched there stays as `mpv.conf` says.
+
+With "Remember settings for each video", `src/remembered.rs` keeps speed, picture, tracks and delays in a file per video in `%LOCALAPPDATA%\Karfunkel\videos`. mpv's own resume files can't do this: they are only written when mpv quits, and leave out what equals `mpv.conf` even if the general value is another one.
+
+- mpv waits at three of its hooks: before a video opens, its values are set. When it closes, those that differ from the general ones are written. After it, all go back to the general ones.
+- While a video is open, a change of these properties is its own and never reaches `settings.json`.
+- Tracks are compared as options, which say `auto` until the user chooses one, so a track that mpv has chosen is not remembered.
+- A crop is not remembered, as only the app sets one.

@@ -5,6 +5,7 @@ mod language;
 mod menus;
 mod player;
 mod recent;
+mod remembered;
 mod settings;
 mod speech;
 mod startup;

@@ -247,14 +247,15 @@ impl Render for Playlist {
             tr("Add files…"),
             cx.listener(|this, _, _, cx| {
                 let player = this.player.clone();
-                pick_files(move |files, _| player.add(files), cx);
+                pick_files(move |files, cx| player.add(files, cx), cx);
             }),
         );
         div()
             .id("playlist-page")
             .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(theme::hover()))
-            .on_drop(cx.listener(|this, files: &ExternalPaths, _, _| {
-                this.player.add(files.paths().iter().map(|file| file.to_string_lossy().into_owned()).collect());
+            .on_drop(cx.listener(|this, files: &ExternalPaths, _, cx| {
+                let files = files.paths().iter().map(|file| file.to_string_lossy().into_owned()).collect();
+                this.player.add(files, cx);
             }))
             .flex()
             .flex_col()

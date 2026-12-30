@@ -216,7 +216,7 @@ impl SettingsPanel {
     pub(super) fn playback(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let settings = settings::get(cx);
         let (folder, speed, step) = (settings.play_folder, settings.speed, settings.seek_step);
-        let intros = settings.intros;
+        let (intros, remember) = (settings.intros, settings.remember_videos);
         let (unplugged, locked) = (settings.pause_unplugged, settings.pause_locked);
         let mut options = vec![
             self.property(
@@ -225,6 +225,17 @@ impl SettingsPanel {
                 tr("Remembers the position when you close a video"),
                 "save-position-on-quit",
                 ["yes", "no"],
+                cx,
+            ),
+            toggle(
+                tr("Remember settings for each video"),
+                tr("Speed, picture, sound and subtitle tracks and their delays then belong to the video you change them for, and come back with it. The next video starts with the general settings again."),
+                tr("To change the picture for all videos, switch this off first"),
+                remember,
+                cx.listener(move |panel, _, _, cx| {
+                    settings::update(cx, |settings| settings.remember_videos = !remember);
+                    panel.player.remember_videos(!remember, cx);
+                }),
                 cx,
             ),
             toggle(
@@ -283,7 +294,7 @@ impl SettingsPanel {
                     Some(speed),
                     cx.processor(|panel, speed: f64, _, cx| {
                         settings::update(cx, |settings| settings.speed = speed);
-                        panel.player.set("speed", speed);
+                        panel.player.set_general_speed(speed, cx);
                     }),
                 ),
             )

@@ -30,6 +30,7 @@ use windows::Win32::{
 use crate::{
     language::{message, tr},
     recent,
+    remembered::{self, Remembered},
     settings::{self, Defaults, Settings},
     speech::TITLE,
     startup,
@@ -148,6 +149,28 @@ impl Player {
         self.link.send(Request::Set(name.to_owned(), value.into()));
     }
 
+    /// Changes the speed now, and for all videos without one of their own.
+    pub fn set_general_speed(&self, speed: f64, cx: &App) {
+        let link = self.link.clone();
+        cx.background_executor()
+            .spawn(async move {
+                link.remembered().set_general("speed", speed.into());
+                link.send(Request::Set("speed".into(), speed.into()));
+            })
+            .detach();
+    }
+
+    /// Whether videos keep their own speed, picture, tracks and delays.
+    pub fn remember_videos(&self, on: bool, cx: &App) {
+        let link = self.link.clone();
+        cx.background_executor()
+            .spawn(async move {
+                let mpv = link.mpv();
+                link.remembered().switch(on, mpv.as_deref());
+            })
+            .detach();
+    }
+
     /// Runs an mpv command, as in `input.conf`.
     pub fn command(&self, args: &[impl AsRef<str>]) {
         self.link.send(Request::Command(args.iter().map(|arg| arg.as_ref().to_owned()).collect()));
@@ -264,8 +287,12 @@ impl Player {
         self.link.leave_replay(self.state(cx).track(TrackKind::Subtitles).map(|track| track.id));
     }
 
-    /// Adds files to the end of the playlist, and plays them if nothing else does.
-    pub fn add(&self, files: Vec<String>) {
+    /// Adds files to the end of the playlist, and plays them if nothing else does. Subtitles join the open video instead.
+    pub fn add(&self, files: Vec<String>, cx: &App) {
+        let (subtitles, files): (Vec<_>, Vec<_>) = files.into_iter().partition(|file| is_subtitles(file));
+        if !subtitles.is_empty() {
+            self.add_subtitles(subtitles, cx);
+        }
         // Only these, not the rest of their folder. Of a folder, everything.
         self.set("autocreate-playlist", "no");
         self.set("directory-mode", "auto");
@@ -350,6 +377,7 @@ pub struct Link {
     replay: Mutex<Option<Replay>>,
     /// Once a passage is over: the track it has left selected, and mpv's `sid` option from before.
     option_before: Mutex<Option<(Option<i64>, Node)>>,
+    remembered: Mutex<Remembered>,
     opens_files: bool,
     watches_devices: Once,
 }
@@ -393,7 +421,12 @@ enum Request {
 
 enum Update {
     Defaults(Defaults),
-    Property(String, Node),
+    /// `own` says that it only concerns the current video.
+    Property {
+        name: String,
+        value: Node,
+        own: bool,
+    },
     SwapChain(Option<SwapChain>),
     FileStarted,
     PlaybackStarted,
@@ -405,8 +438,10 @@ impl Update {
     fn apply(self, state: &mut State, cx: &mut Context<State>) {
         match self {
             Self::Defaults(defaults) => settings::set_defaults(defaults, cx),
-            Self::Property(name, value) => {
-                settings::observe(&name, &value, cx);
+            Self::Property { name, value, own } => {
+                if !own {
+                    settings::observe(&name, &value, cx);
+                }
                 state.apply(&name, value);
             }
             Self::SwapChain(swap_chain) => state.swap_chain = swap_chain,
@@ -426,6 +461,7 @@ pub fn start(files: Vec<String>, settings: Settings) -> Arc<Link> {
     let spawn = |name: &str, work: Box<dyn FnOnce() + Send>| {
         thread::Builder::new().name(name.into()).spawn(work).expect("Windows can start a thread");
     };
+    link.remembered().on = settings.remember_videos;
     let (shared, folder) = (link.clone(), settings.play_folder);
     spawn("mpv", Box::new(move || run(&shared, &settings, &sender)));
     if !files.is_empty() {
@@ -450,6 +486,7 @@ impl Link {
             subtitles: Mutex::new(Vec::new()),
             replay: Mutex::new(None),
             option_before: Mutex::new(None),
+            remembered: Mutex::default(),
             opens_files,
             watches_devices: Once::new(),
         }
@@ -465,6 +502,11 @@ impl Link {
 
     fn opened(&self) -> MutexGuard<'_, Option<(String, Option<f64>)>> {
         self.opened.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Not for the interface's thread: mpv is asked and changed while this is locked.
+    fn remembered(&self) -> MutexGuard<'_, Remembered> {
+        self.remembered.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn intro(&self) -> MutexGuard<'_, Intro> {
@@ -637,16 +679,20 @@ impl Link {
 
     /// Keeps mpv from taking anything of the passages along to the next file, or from saving it for this one. `track` is the one selected now.
     fn leave_replay(&self, track: Option<i64>) {
+        if let Some(option) = self.take_replay(track) {
+            self.send(Request::Set("sid".into(), option));
+        }
+    }
+
+    /// Like `leave_replay`, but returns what `sid` has to be.
+    fn take_replay(&self, track: Option<i64>) -> Option<Node> {
         let running = self.replay().take();
-        let option = if let Some(replay) = running {
+        if let Some(replay) = running {
             // The next file may have brought its own track already, but it has no say in this.
             self.send(Request::Set("sub-visibility".into(), replay.visible.into()));
             (track == Some(replay.track)).then_some(replay.option)
         } else {
             self.option_before().take().filter(|(left, _)| *left == track).map(|(_, option)| option)
-        };
-        if let Some(option) = option {
-            self.send(Request::Set("sid".into(), option));
         }
     }
 }
@@ -795,7 +841,9 @@ fn connect(settings: &Settings) -> Result<(Mpv, bool, Defaults)> {
     for name in OBSERVED {
         mpv.observe(name)?;
     }
-    mpv.add_hook("on_load")?;
+    for name in remembered::HOOKS {
+        mpv.add_hook(name)?;
+    }
     Ok((mpv, ignored, defaults))
 }
 
@@ -867,7 +915,7 @@ fn run(link: &Arc<Link>, settings: &Settings, updates: &Sender<Update>) {
         Err(error) => {
             log::error!("mpv could not start: {error:#}");
             *link.connection() = Connection::Closed;
-            send(Update::Property("idle-active".into(), true.into()));
+            send(Update::Property { name: "idle-active".into(), value: true.into(), own: false });
             send(Update::Event(PlayerEvent::Failed(
                 tr("mpv could not start: {}").with(&[&message(&format!("{error:#}"))]),
             )));
@@ -877,6 +925,7 @@ fn run(link: &Arc<Link>, settings: &Settings, updates: &Sender<Update>) {
             }
         }
     };
+    link.remembered().start(&mpv);
     startup::trace("mpv ready");
     {
         // Nothing may overtake what has been waiting, so the lock is held until all of it is on its way.
@@ -951,7 +1000,8 @@ fn run(link: &Arc<Link>, settings: &Settings, updates: &Sender<Update>) {
                     "demuxer-via-network" => {
                         network = value.as_bool() == Some(true);
                         let buffered = f64::from_bits(link.buffered.load(Ordering::Relaxed));
-                        send(Update::Property("demuxer-cache-time".into(), buffered.into()));
+                        let name = "demuxer-cache-time".into();
+                        send(Update::Property { name, value: buffered.into(), own: false });
                         true
                     }
                     _ => true,
@@ -959,8 +1009,9 @@ fn run(link: &Arc<Link>, settings: &Settings, updates: &Sender<Update>) {
                 if name == "time-pos" {
                     link.follow_replay(&mpv, false);
                 }
+                let own = link.remembered().observe(&name, &value);
                 if wanted {
-                    send(Update::Property(name, value));
+                    send(Update::Property { name, value, own });
                 }
             }
             Event::StartFile => {
@@ -975,10 +1026,19 @@ fn run(link: &Arc<Link>, settings: &Settings, updates: &Sender<Update>) {
                 link.intro().set(None, 0.);
                 send(Update::FileStarted);
             }
-            Event::Hook(id) => {
+            Event::Hook { name, id } => {
                 let path = mpv.get("path");
+                // At once, as the subtitles of the passage are not to be remembered.
+                if name == "on_unload"
+                    && let Some(option) = link.take_replay(mpv.get("options/sid").as_i64())
+                    && let Err(error) = mpv.set("options/sid", option)
+                {
+                    log::error!("{error:#}");
+                }
+                link.remembered().hook(&name, &mpv);
                 // As an option of `loadfile`, it would get lost when mpv adds the rest of the folder.
-                if let Some((file, Some(start))) = &*link.opened()
+                if name == "on_load"
+                    && let Some((file, Some(start))) = &*link.opened()
                     && path.as_str() == Some(file)
                     && let Err(error) = mpv.set("file-local-options/start", format!("{start:.3}"))
                 {
@@ -989,6 +1049,7 @@ fn run(link: &Arc<Link>, settings: &Settings, updates: &Sender<Update>) {
                 }
             }
             Event::FileLoaded => {
+                link.remembered().loaded();
                 watched = is_over(&mpv.get("start"), &mpv.get("duration"));
                 let subtitles = link.subtitles();
                 let own = subtitles.iter().filter(|(video, _)| Path::new(video) == Path::new(&path));

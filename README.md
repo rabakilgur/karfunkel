@@ -11,7 +11,7 @@ A small video player for Windows 11, built on [mpv](https://mpv.io). It plays wh
 - Precise seeking: pull up while you drag along the seek bar to open a strip of frames, which moves in small steps. Playing, Esc or the X closes it, and the last two go back to where you were
 - Your last videos on the start screen, which go on where you stopped
 - A playlist to reorder, add to and remove from: Menu > Playlist
-- Subtitle, audio and picture settings without editing config files
+- Subtitle, audio and picture settings without editing config files, on request with speed, picture and tracks remembered for each video
 - A button to skip the intro of an episode, found by comparing its sound with other episodes in the folder
 - "What did they say?": one key jumps back a few seconds and shows subtitles for just that part
 - Subtitle files dropped on the window join the video. A first and a second language for sound and subtitles, and subtitles only when the sound is in another language, if you like

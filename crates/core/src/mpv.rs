@@ -73,7 +73,10 @@ pub enum Event {
     PlaybackRestart,
     VideoReconfig,
     /// mpv waits for `Mpv::continue_hook` with this number.
-    Hook(u64),
+    Hook {
+        name: String,
+        id: u64,
+    },
     /// An observed property changed. The value is `Node::None` while it is unavailable.
     Property {
         name: String,
@@ -238,7 +241,10 @@ impl Mpv {
                     };
                     Event::Property { name: text(property.name), value }
                 }
-                ffi::EVENT_HOOK => Event::Hook((*event.data.cast::<ffi::RawHook>()).id),
+                ffi::EVENT_HOOK => {
+                    let hook = &*event.data.cast::<ffi::RawHook>();
+                    Event::Hook { name: text(hook.name), id: hook.id }
+                }
                 ffi::EVENT_LOG_MESSAGE => {
                     let log = &*event.data.cast::<ffi::RawLogMessage>();
                     Event::Log { level: text(log.level), prefix: text(log.prefix), text: text(log.text) }
