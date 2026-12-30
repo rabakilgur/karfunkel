@@ -55,11 +55,34 @@ pub fn link_row(
     value: impl Into<SharedString>,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    marked_link_row(glyph, label, tip, "", value, on_click)
+}
+
+/// A `link_row` with a small glyph before its value, or none if `mark` is empty.
+pub fn marked_link_row(
+    glyph: &'static str,
+    label: impl Into<SharedString>,
+    tip: Text,
+    mark: &'static str,
+    value: impl Into<SharedString>,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
     let label = label.into();
     explained(row(label.clone(), on_click), tip)
         .child(icon(glyph, 16.))
         .child(div().flex_none().child(label))
-        .child(div().flex_1().min_w_0().truncate().text_right().text_color(theme::muted()).child(value.into()))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap(px(5.))
+                .text_color(theme::muted())
+                .when(!mark.is_empty(), |end| end.child(icon(mark, 12.)))
+                .child(div().min_w_0().truncate().child(value.into())),
+        )
         .child(icon(icons::FORWARD, 10.).text_color(theme::muted()))
 }
 

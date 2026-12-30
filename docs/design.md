@@ -43,6 +43,17 @@ The shortcuts page reads the bindings mpv really uses, leaves out keys the windo
 
 `scripts/mpv-rife.patch` holds our changes to the filter. `rife.dll`, the filter and the header they share have to come from the same revision.
 
+## Black bars
+
+`crates/core/src/bars.rs` has ffmpeg decode at least 24 frames, or one for about every 20 seconds of the video, spread over all of it, and only cuts what is black in every one of them. Long videos are read at their keyframes, which is much faster. The crop therefore comes once, some seconds after the start, instead of following each scene. mpv applies it while drawing (`video-crop`), so hardware decoding and HDR stay as they are. mpv's output misses such a change now and then until the next one comes, so the app repeats it until mpv reports the new size. It is set for the current file only, and is no choice of the user's that would have to be remembered.
+
+## Window and screen
+
+- Each part that Windows has a say in has a file of its own in `src/window`. `messages.rs` listens to the window's messages. As those can arrive while GPUI is busy, it only passes them on through a channel.
+- The refresh rate is changed as a temporary mode (`CDS_FULLSCREEN`), which Windows takes back when the app ends, even after a crash. A change takes seconds, so it runs on a thread of its own. Development builds only test whether Windows would take the mode.
+- Windows names refresh rates by whole numbers: 59 stands for 59.94 Hz. `rate::exact` turns them back, for mpv as well.
+- The pin is mpv's `ontop` and stays what the user has chosen, also while the window lets go in a pause.
+
 ## Thumbnails
 
 thumbfast's method in one process: a second, hidden libmpv instance with cheap decoding options seeks to keyframes and renders small frames in software. It starts with the first hover.

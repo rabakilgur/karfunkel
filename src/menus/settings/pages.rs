@@ -168,6 +168,7 @@ impl SettingsPanel {
             language::choose(language);
             settings::update(cx, |settings| settings.language = language);
         });
+        let lets_go = settings::get(cx).pin_while_playing;
         // Those who read only one of them have to find it.
         let languages = [
             (Language::System, tr("Like Windows").into()),
@@ -182,6 +183,18 @@ impl SettingsPanel {
                 segments(languages, Some(settings::get(cx).language), choose),
             )
             .into_any_element(),
+            toggle(
+                tr("On top only while playing"),
+                tr(
+                    "When you pause, other windows can cover the pinned one. When you play again, it comes back, for example with the media keys.",
+                ),
+                tr("For the pin in the title bar"),
+                lets_go,
+                cx.listener(move |_, _, _, cx| {
+                    settings::update(cx, |settings| settings.pin_while_playing = !lets_go);
+                }),
+                cx,
+            ),
         ]
     }
 
@@ -189,6 +202,7 @@ impl SettingsPanel {
         let settings = settings::get(cx);
         let (folder, speed, step) = (settings.play_folder, settings.speed, settings.seek_step);
         let intros = settings.intros;
+        let (unplugged, locked) = (settings.pause_unplugged, settings.pause_locked);
         let mut options = vec![
             self.property(
                 tr("Resume where you left off"),
@@ -225,6 +239,24 @@ impl SettingsPanel {
                 tr(""),
                 "keep-open",
                 ["yes", "no"],
+                cx,
+            ),
+            toggle(
+                tr("Pause when headphones disconnect"),
+                tr("Keeps the sound from going on through the speakers. Playback stays paused until you start it again."),
+                tr("Or when any other device that is playing the sound disappears"),
+                unplugged,
+                cx.listener(move |_, _, _, cx| {
+                    settings::update(cx, |settings| settings.pause_unplugged = !unplugged);
+                }),
+                cx,
+            ),
+            toggle(
+                tr("Pause when the computer is locked"),
+                tr("You don't miss anything while you are away. Playback stays paused until you start it again."),
+                tr("Music without a video goes on"),
+                locked,
+                cx.listener(move |_, _, _, cx| settings::update(cx, |settings| settings.pause_locked = !locked)),
                 cx,
             ),
             option(
@@ -321,7 +353,7 @@ impl SettingsPanel {
     }
 
     pub(super) fn video(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let quality = settings::get(cx).quality;
+        let (quality, matches) = (settings::get(cx).quality, settings::get(cx).match_rate);
         let choose = cx.processor(|panel, quality: Quality, _, cx| {
             settings::scale(&panel.player, |settings| settings.quality = quality, cx);
         });
@@ -348,6 +380,14 @@ impl SettingsPanel {
                 tr("Used when HDR is switched on in Windows"),
                 "target-colorspace-hint",
                 ["auto", "no"],
+                cx,
+            ),
+            toggle(
+                tr("Match the screen's refresh rate"),
+                tr("Movement gets more even, because every frame stays on screen for the same time. A simple alternative to “Smooth motion”. The screen may go black for a moment."),
+                tr("In fullscreen, if the current rate doesn't suit the video"),
+                matches,
+                cx.listener(move |_, _, _, cx| settings::update(cx, |settings| settings.match_rate = !matches)),
                 cx,
             ),
             note(

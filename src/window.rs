@@ -23,17 +23,23 @@ use crate::{
     widgets::{Blurs, Fade, Pointer, pointer_inside, sheet::Sheet},
 };
 
+mod bars;
 mod controls;
+mod devices;
 mod input;
 mod intro;
 mod jump;
 pub mod keys;
+mod messages;
 mod native;
 mod pulse;
+mod rate;
+mod ratio;
 mod screens;
 mod seek_bar;
 mod strip;
 mod sync;
+mod taskbar;
 mod title_bar;
 pub mod toast;
 
@@ -133,6 +139,12 @@ pub struct PlayerWindow {
     visible: bool,
     title: String,
     playing: bool,
+    /// Whether the window is above all others right now.
+    on_top: bool,
+    bars: bars::Bars,
+    rate: rate::Rate,
+    /// The ratio the window was last fitted to, or 0.
+    fitted: f64,
     awake: (bool, bool),
     /// How far mpv lifts the subtitles.
     lift: i64,
@@ -205,7 +217,13 @@ impl PlayerWindow {
             this.window_changed(window, cx);
         })
         .detach();
-        cx.observe_window_display(window, |this, window, cx| this.send_refresh_rate(window, cx)).detach();
+        cx.observe_window_display(window, |this, window, cx| {
+            this.send_refresh_rate(window, cx);
+            this.follow_rate(cx);
+        })
+        .detach();
+        cx.observe_global_in::<settings::Store>(window, |this, _, cx| this.follow_settings(cx)).detach();
+        Self::follow_windows(handle, window, cx);
         let this = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             let _ = this.update(cx, |this, cx| this.close(window, cx));
@@ -214,6 +232,7 @@ impl PlayerWindow {
         });
 
         let pulse = Pulse::new(&player, cx);
+        cx.observe(&pulse, |this, _, cx| this.follow_settings(cx)).detach();
         let mut this = Self {
             seek_bar: cx.new(|cx| SeekBar::new(player.clone(), pulse.clone(), window, cx)),
             pulse,
@@ -236,6 +255,10 @@ impl PlayerWindow {
             visible: false,
             title: String::new(),
             playing: false,
+            on_top: false,
+            bars: Default::default(),
+            rate: Default::default(),
+            fitted: 0.,
             awake: (false, false),
             lift: 0,
             controls: Fade::new(1.),
@@ -265,7 +288,8 @@ impl PlayerWindow {
     }
 
     /// Hides the window. The app ends once mpv has shut down, or when that takes too long, for example because of a script.
-    fn leave(&self, cx: &mut Context<Self>) {
+    fn leave(&mut self, cx: &mut Context<Self>) {
+        self.rate.close();
         native::show(self.handle, SW_HIDE);
         cx.spawn(async |_, cx| {
             cx.background_executor().timer(PATIENCE).await;

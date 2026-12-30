@@ -16,6 +16,11 @@ A small video player for Windows 11, built on [mpv](https://mpv.io). It plays wh
 - A page with the file's details: codecs, resolution, HDR type, languages and bitrates
 - Optional upscaling with Anime4K, FSRCNNX, RAVU, KrigBilateral and adaptive sharpening
 - Optional smoother motion, with new frames that a neural network (RIFE) computes on a fast graphics card
+- Cropping black bars that no scene of the video uses
+- A window that keeps the shape of the video, and a pin that can let go while you pause
+- A refresh rate of the screen that suits the video, if you want that in fullscreen
+- Pausing by itself when headphones disconnect or the computer is locked
+- Play, pause and next in the preview of the taskbar
 - Converting a file to another container, codec or resolution
 - Sharing the current file with browsers on your local network, with subtitles, a choice of qualities and a QR code
 - In English and German, with a short explanation for every setting

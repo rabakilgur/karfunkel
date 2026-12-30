@@ -145,6 +145,15 @@ pub struct Settings {
     /// Whether a single file brings the rest of its folder along.
     pub play_folder: bool,
     pub intros: Intros,
+    pub pause_unplugged: bool,
+    pub pause_locked: bool,
+    /// Whether a pinned window lets go while nothing plays.
+    pub pin_while_playing: bool,
+    /// Whether the screen gets a rate that suits the video, in fullscreen.
+    pub match_rate: bool,
+    pub crop_bars: bool,
+    /// Whether the window keeps the shape of the video.
+    pub lock_ratio: bool,
     /// Where the current video is shared.
     pub port: u16,
     /// The quality that viewers of a shared video get at first, or `None` for the best one.
@@ -172,6 +181,12 @@ impl Default for Settings {
             seek_step: SEEK_STEP,
             play_folder: true,
             intros: Intros::Button,
+            pause_unplugged: true,
+            pause_locked: true,
+            pin_while_playing: false,
+            match_rate: false,
+            crop_bars: false,
+            lock_ratio: false,
             port: 80,
             share_quality: None,
             mpv: BTreeMap::new(),
@@ -371,7 +386,8 @@ fn keep_writing(file: &Path, changes: &mpsc::Receiver<Settings>) {
     }
 }
 
-struct Store {
+/// Public so that views can follow its changes.
+pub struct Store {
     settings: Settings,
     defaults: Defaults,
     /// The properties changed in the app since the start.
@@ -511,6 +527,8 @@ mod tests {
             speed: 1.25,
             seek_step: 10,
             play_folder: false,
+            pause_locked: false,
+            crop_bars: true,
             port: 8080,
             ..Settings::default()
         };

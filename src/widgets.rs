@@ -18,8 +18,8 @@ pub use controls::{segments, swatches, switch};
 pub use fade::Fade;
 pub use form::{badge, progress_bar, push_button};
 pub use menu_rows::{
-    action_row, back_row, choice_row, hint_choice_row, icon_slider_row, link_row, note_row, separator, slider_row,
-    stepper_row, toggle_row, value_row,
+    action_row, back_row, choice_row, hint_choice_row, icon_slider_row, link_row, marked_link_row, note_row, separator,
+    slider_row, stepper_row, toggle_row, value_row,
 };
 pub use panel::{Blurs, panel};
 pub use qr_code::qr_code;
