@@ -6,7 +6,7 @@ use gpui::{
 };
 use karfunkel_core::{mpv::Node, paths};
 
-use super::SettingsPanel;
+use super::{SettingsPanel, Wish};
 use crate::{
     icons,
     language::{self, Language, Text, number, tr},
@@ -119,6 +119,26 @@ pub(super) fn note(text: Text) -> AnyElement {
         .into_any_element()
 }
 
+/// What the list of languages says when none is chosen.
+fn none((_, place): Wish) -> Text {
+    if place == 0 { tr("The file's default") } else { tr("None") }
+}
+
+/// Puts a language at a place of the list, each only once. Without one, the list ends there.
+fn choose_language<'a>(mut languages: Vec<&'a str>, place: usize, code: &'a str) -> Vec<&'a str> {
+    if code.is_empty() {
+        languages.truncate(place);
+        return languages;
+    }
+    languages.splice(place..(place + 1).min(languages.len()), [code]);
+    let mut index = 0;
+    languages.retain(|language| {
+        index += 1;
+        *language != code || index == place + 1
+    });
+    languages
+}
+
 impl SettingsPanel {
     /// A toggle for an mpv property.
     fn property(
@@ -169,7 +189,7 @@ impl SettingsPanel {
         let settings = settings::get(cx);
         let (folder, speed, step) = (settings.play_folder, settings.speed, settings.seek_step);
         let intros = settings.intros;
-        vec![
+        let mut options = vec![
             self.property(
                 tr("Resume where you left off"),
                 tr("The next time you open the video, it goes on at the same place, with the same sound and subtitles."),
@@ -239,27 +259,65 @@ impl SettingsPanel {
             self.language(
                 tr("Audio language"),
                 tr("The language Karfunkel chooses when a video has several. You can still pick another one while watching."),
-                "alang",
+                ("alang", 0),
                 cx,
             ),
-            self.language(
-                tr("Subtitle language"),
-                tr("The subtitles Karfunkel chooses when a video has several. You can still pick others while watching."),
-                "slang",
+        ];
+        // There is no second choice without a first one.
+        // Not `is_on`: the code for Norwegian is `no`.
+        if !self.wished(("alang", 0), cx).is_empty() {
+            options.push(self.language(
+                tr("Second audio language"),
+                tr("Chosen when a video doesn't have the first language."),
+                ("alang", 1),
                 cx,
-            ),
-        ]
+            ));
+        }
+        options.push(self.language(
+            tr("Subtitle language"),
+            tr("The subtitles Karfunkel chooses when a video has several. You can still pick others while watching."),
+            ("slang", 0),
+            cx,
+        ));
+        let chosen = !self.wished(("slang", 0), cx).is_empty();
+        if chosen {
+            options.push(self.language(
+                tr("Second subtitle language"),
+                tr("Chosen when a video has no subtitles in the first language."),
+                ("slang", 1),
+                cx,
+            ));
+        }
+        // `no` would also leave out those for what is said in another language.
+        let foreign = !matches!(&*self.player.state(cx).text("subs-with-matching-audio"), "yes" | "");
+        options.push(toggle(
+            tr("Only when the sound is in another language"),
+            tr("No subtitles while you hear a language you have chosen for them. Only what is said in other languages is still translated."),
+            if chosen { tr("Applies to the next file you open") } else { tr("Needs a subtitle language") },
+            foreign,
+            cx.listener(move |panel, _, _, cx| {
+                settings::set(&panel.player, "subs-with-matching-audio", if foreign { "yes" } else { "forced" }, cx);
+            }),
+            cx,
+        ));
+        options
     }
 
-    fn language(&self, label: Text, tip: Text, property: &'static str, cx: &mut Context<Self>) -> AnyElement {
-        let chosen =
-            language_name(&self.player.state(cx).text(property)).unwrap_or_else(|| tr("The file's default").into());
+    /// Leads to the languages for a place in one of mpv's lists.
+    fn language(&self, label: Text, tip: Text, wish: Wish, cx: &mut Context<Self>) -> AnyElement {
+        let chosen = self.wished(wish, cx);
+        let chosen = language_name(&chosen).unwrap_or_else(|| none(wish).into());
         let choose = cx.listener(move |panel, _, _, cx| {
-            panel.choosing = Some((label, property));
+            panel.choosing = Some((label, wish));
             panel.scroll.set_offset(Default::default());
             cx.notify();
         });
         link(label, tip, chosen, icons::FORWARD, choose)
+    }
+
+    fn wished(&self, (property, place): Wish, cx: &App) -> String {
+        let languages = self.player.state(cx).value(property).items();
+        languages.get(place).and_then(Node::as_str).unwrap_or_default().to_owned()
     }
 
     pub(super) fn video(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -435,16 +493,18 @@ impl SettingsPanel {
         ]
     }
 
-    pub(super) fn languages(&self, title: Text, property: &'static str, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let current = self.player.state(cx).text(property);
-        let any = ("", "", tr("The file's default"));
-        let mut languages = LANGUAGES.to_vec();
+    pub(super) fn languages(&self, title: Text, wish: Wish, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let current = self.wished(wish, cx);
+        let first = if wish.1 > 0 { self.wished((wish.0, 0), cx) } else { String::new() };
+        let any = ("", "", none(wish));
+        let mut languages: Vec<_> = LANGUAGES.iter().copied().filter(|(code, ..)| *code != first).collect();
         // The names come in another order in every language.
         languages.sort_by_key(|(.., name)| name.get().replace('ä', "a").replace('ü', "u"));
         let choices = std::iter::once(any).chain(languages).map(|(code, _, name)| {
             let choose = cx.listener(move |panel: &mut Self, _, _, cx| {
-                let codes = if code.is_empty() { Vec::new() } else { vec![code] };
-                settings::set(&panel.player, property, codes, cx);
+                let list = panel.player.state(cx).value(wish.0).clone();
+                let before = list.items().iter().filter_map(Node::as_str).collect();
+                settings::set(&panel.player, wish.0, choose_language(before, wish.1, code), cx);
             });
             choice_row(name, "", code == current, choose).into_any_element()
         });
@@ -458,5 +518,25 @@ impl SettingsPanel {
             .into_iter()
             .chain(choices)
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::choose_language;
+
+    #[test]
+    fn languages_have_an_order() {
+        for (before, place, code, after) in [
+            (vec![], 0, "de", vec!["de"]),
+            (vec!["de"], 1, "en", vec!["de", "en"]),
+            (vec!["de", "en"], 1, "fr", vec!["de", "fr"]),
+            (vec!["de", "en"], 0, "en", vec!["en"]),
+            (vec!["de", "en", "fr"], 0, "it", vec!["it", "en", "fr"]),
+            (vec!["de", "en"], 1, "", vec!["de"]),
+            (vec!["de", "en"], 0, "", vec![]),
+        ] {
+            assert_eq!(choose_language(before.clone(), place, code), after, "{before:?} {place} {code}");
+        }
     }
 }

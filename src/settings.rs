@@ -50,6 +50,7 @@ const KEPT: &[&str] = &[
     "audio-pitch-correction",
     "alang",
     "slang",
+    "subs-with-matching-audio",
     "sub-auto",
     "sub-ass-override",
     "sub-scale",

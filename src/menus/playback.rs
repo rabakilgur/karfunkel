@@ -2,7 +2,7 @@
 
 use gpui::{Context, Window};
 
-use super::{Menu, Page, open_dialog, sections, settings, share, transcode};
+use super::{Menu, Page, details, open_dialog, sections, settings, share, transcode};
 use crate::{
     icons,
     language::{number, tr},
@@ -39,7 +39,14 @@ pub fn main(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {
     let page = if idle {
         page.rows(transcode::menu_row(menu, cx)).row(separator())
     } else {
-        file_rows(menu, page, cx).row(separator()).row(action_row(
+        let details = link_row(
+            icons::INFO,
+            tr("File details"),
+            tr("What this file consists of: resolution, HDR, codecs, languages and bitrates."),
+            "",
+            cx.listener(|menu, _, _, cx| details::open(menu, cx)),
+        );
+        file_rows(menu, page, cx).row(separator()).row(details).row(action_row(
             icons::STATISTICS,
             tr("Playback statistics"),
             cx.listener(|menu, _, _, cx| {

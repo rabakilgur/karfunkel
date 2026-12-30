@@ -11,6 +11,9 @@ A small video player for Windows 11, built on [mpv](https://mpv.io). It plays wh
 - Precise seeking: pull up while you drag along the seek bar to open a strip of frames, which moves in small steps. Playing, Esc or the X closes it, and the last two go back to where you were
 - Subtitle, audio and picture settings without editing config files
 - A button to skip the intro of an episode, found by comparing its sound with other episodes in the folder
+- "What did they say?": one key jumps back a few seconds and shows subtitles for just that part
+- Subtitle files dropped on the window join the video. A first and a second language for sound and subtitles, and subtitles only when the sound is in another language, if you like
+- A page with the file's details: codecs, resolution, HDR type, languages and bitrates
 - Optional upscaling with Anime4K, FSRCNNX, RAVU, KrigBilateral and adaptive sharpening
 - Optional smoother motion, with new frames that a neural network (RIFE) computes on a fast graphics card
 - Converting a file to another container, codec or resolution
@@ -22,7 +25,7 @@ A small video player for Windows 11, built on [mpv](https://mpv.io). It plays wh
 Karfunkel runs on 64-bit Windows 11.
 
 1. Download `karfunkel-<version>-setup.exe` from the [releases](https://github.com/rabakilgur/karfunkel/releases/latest) and run it. It installs for you alone and needs no administrator.
-2. Start Karfunkel, then drop a video on the window. You can also pass files on the command line or use "Open with".
+2. Start Karfunkel, then drop a video on the window, with its subtitles if they are in a file of their own. You can also pass files on the command line or use "Open with".
 
 The program is not code-signed, so Windows may warn you about the download.
 
@@ -30,7 +33,7 @@ Settings > About shows when there is a newer version and installs it. Karfunkel 
 
 ## Keyboard shortcuts
 
-Settings > Shortcuts lists all keys, including those of your own `input.conf`. These are the most useful ones:
+Settings > Shortcuts lists all keys, including those of your own `input.conf`. h is ours, the others are mpv's defaults. To move h to another key, bind that one to `script-message what-did-they-say`. These are the most useful ones:
 
 | Key | Action |
 | --- | --- |
@@ -49,6 +52,7 @@ Settings > Shortcuts lists all keys, including those of your own `input.conf`. T
 | # | Next audio track |
 | v | Show or hide subtitles |
 | z, x | Show subtitles earlier or later |
+| h | "What did they say?": back 8 seconds, with subtitles up to where you were |
 | l | Set or clear an A-B loop |
 | s | Take a screenshot |
 | f | Fullscreen |

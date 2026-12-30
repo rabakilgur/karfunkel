@@ -55,6 +55,7 @@ const ACTIONS: &[(Text, &[(&str, Text)])] = &[
     ]),
     (tr("Subtitles"), &[
         ("cycle sub-visibility", tr("Show or hide subtitles")),
+        ("script-message what-did-they-say", tr("What did they say?")),
         ("cycle sub", tr("Next subtitle track")),
         ("cycle sub down", tr("Previous subtitle track")),
         ("add sub-delay -N", tr("Subtitles earlier")),

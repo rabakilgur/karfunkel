@@ -41,14 +41,23 @@ pub const LANGUAGES: &[(&str, &str, Text)] = &[
     ("vi", "vie", tr("Vietnamese")),
 ];
 
+/// The shortest code for the language of a tag, so that `ger`, `deu` and `de-AT` are the same.
+pub fn code(tag: &str) -> &str {
+    let code = tag.split(['-', '_']).next().unwrap_or(tag);
+    known(code).map_or(code, |(short, ..)| short)
+}
+
+fn known(code: &str) -> Option<&'static (&'static str, &'static str, Text)> {
+    LANGUAGES.iter().find(|(short, long, _)| *short == code || long.split(' ').any(|long| long == code))
+}
+
 /// The name of a language tag such as `de`, `ger` or `pt-BR`.
 pub fn language(tag: &str) -> Option<String> {
     let (code, region) = tag.split_once(['-', '_']).map_or((tag, None), |(code, region)| (code, Some(region)));
     if code.is_empty() || code == "und" {
         return None;
     }
-    let known = LANGUAGES.iter().find(|(short, long, _)| *short == code || long.split(' ').any(|long| long == code));
-    let name = known.map_or_else(|| code.to_uppercase(), |(_, _, name)| (*name).into());
+    let name = known(code).map_or_else(|| code.to_uppercase(), |(_, _, name)| (*name).into());
     Some(region.map_or(name.clone(), |region| format!("{name} ({region})")))
 }
 
@@ -84,7 +93,7 @@ fn channels(layout: &str) -> Option<String> {
     }
 }
 
-fn codec(name: &str) -> String {
+pub fn codec(name: &str) -> String {
     let known = match name {
         "ac3" => "Dolby Digital",
         "eac3" => "Dolby Digital Plus",
@@ -100,7 +109,12 @@ fn codec(name: &str) -> String {
         "eia_608" => "Closed captions",
         "hevc" => "H.265",
         "h264" => "H.264",
+        "mpeg2video" => "MPEG-2",
+        "mpeg4" => "MPEG-4",
+        "vc1" => "VC-1",
         _ if name.starts_with("pcm") => "PCM",
+        // A name in words.
+        _ if name.contains(' ') => name,
         _ => return name.to_uppercase(),
     };
     known.into()
@@ -137,6 +151,7 @@ mod tests {
                 selected: false,
                 codec: text(codec),
                 channels: text(channels),
+                forced: false,
                 external,
                 still: false,
                 stream: None,

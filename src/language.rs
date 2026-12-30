@@ -177,6 +177,7 @@ mod tests {
 
     /// What looks like a text but is the same in every language.
     const NAMES: &[&str] = &[
+        "Atmos",
         "Closed captions",
         "Deutsch",
         "Dolby Digital",
@@ -193,11 +194,14 @@ mod tests {
         "English",
         "GitHub",
         "Karfunkel",
+        "Matroska (MKV)",
         "Opus",
+        "QuickTime (MOV)",
         "Segoe Fluent Icons",
         "Segoe UI",
         "Segoe UI Variable Text",
         "Vorbis",
+        "WebM",
         "WebVTT",
         // Between mpv and us.
         "loading failed",

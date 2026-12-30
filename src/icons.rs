@@ -48,6 +48,7 @@ pub const STATISTICS: &str = "\u{E9D2}";
 pub const START: &str = "\u{E892}";
 pub const END: &str = "\u{E893}";
 
+pub const SPEECH: &str = "\u{E8BD}";
 pub const DELAY: &str = "\u{E916}";
 pub const TEXT_SIZE: &str = "\u{E8E9}";
 pub const POSITION: &str = "\u{E8CB}";

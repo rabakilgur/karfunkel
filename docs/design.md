@@ -26,6 +26,12 @@ The English text in the code is the key of its translation: `tr("Off")` marks it
 
 The shortcuts page reads the bindings mpv really uses, leaves out keys the window never sends, and names their commands with the table in `src/menus/settings/shortcuts.rs`. A new key needs a line there; without one, it appears under "Other commands".
 
+## Subtitles
+
+`Link::open` in `src/player.rs` tells subtitles from videos by the extensions mpv itself looks for. Those that come with a video are added once mpv has loaded it, those that come alone join the video that is open.
+
+"What did they say?" selects a track for a few seconds, and mpv's thread takes it back when the position leaves the passage. mpv would keep the track as the user's choice for the next files and for the next time this file is opened, so it is also taken back when the file ends and before the app quits.
+
 ## Smooth motion
 
 "Blend" is mpv's own interpolation, which mixes neighbouring frames. The RIFE choices compute new frames with a neural network: `rife.dll`, built from [rife.cpp](https://github.com/playeriv65/rife.cpp), runs it on the graphics card through Vulkan, and its filter for mpv is built into our `libmpv-2.dll`. `crates/core/src/interpolation.rs` adds that filter to the running video.

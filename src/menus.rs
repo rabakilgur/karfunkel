@@ -27,6 +27,7 @@ use crate::{
 
 mod audio;
 mod choices;
+mod details;
 mod equalizer;
 mod picture;
 mod playback;
@@ -34,7 +35,7 @@ mod sections;
 mod settings;
 pub mod share;
 mod subtitles;
-mod tracks;
+pub mod tracks;
 pub mod transcode;
 
 pub use audio::{BOOSTED, audio};
