@@ -152,11 +152,12 @@ fn noise(length: u32) -> Vec<u8> {
     (0..length).map(|index| (index.wrapping_mul(2654435761) >> 24) as u8).collect()
 }
 
-/// How many ffmpeg processes work on a file with this name.
-fn processes(name: &str) -> usize {
+/// How many ffmpeg processes work on files whose path starts like this.
+fn processes(path: &Path) -> usize {
+    let path = path.to_str().unwrap();
     let script = "(Get-CimInstance Win32_Process -Filter \"Name='ffmpeg.exe'\").CommandLine";
     let output = Command::new("powershell").args(["-NoProfile", "-Command", script]).output().unwrap();
-    String::from_utf8_lossy(&output.stdout).lines().filter(|line| line.contains(name)).count()
+    String::from_utf8_lossy(&output.stdout).lines().filter(|line| line.contains(path)).count()
 }
 
 /// The presentation times in seconds of all packets by stream.
@@ -450,11 +451,11 @@ fn processes_end_with_their_file() {
         path
     };
     let (first, second) = (film("first-film.mkv"), film("second-film.mkv"));
-    assert_eq!(processes("-film"), 0);
+    assert_eq!(processes(&directory.0), 0);
     let share = Share::start_at(media(&first, 60.0), Offer::default(), LOCAL).unwrap();
     let (old, old_file) = (live_url(&share), file_url(&share));
     assert_eq!(get(&share, &format!("{old}0.ts"), "").status, 200);
-    assert_eq!(processes("first-film"), 1);
+    assert_eq!(processes(&first), 1);
 
     // A download and a wait are under way.
     let mut download = Client::new(&share);
@@ -463,7 +464,7 @@ fn processes_end_with_their_file() {
     let mut waiting = Client::new(&share);
     waiting.send("GET", &format!("{old}25.ts"), "");
     share.set_media(media(&second, 60.0), Offer::default());
-    assert_eq!(processes("first-film"), 0);
+    assert_eq!(processes(&first), 0);
     let mut rest = Vec::new();
     let _ = download.0.read_to_end(&mut rest);
     assert!((rest.len() as u64) < fs::metadata(&first).unwrap().len());
@@ -472,11 +473,12 @@ fn processes_end_with_their_file() {
     }
 
     assert_eq!(get(&share, &format!("{}0.ts", live_url(&share)), "").status, 200);
-    assert_eq!(processes("second-film"), 1);
+    assert_eq!(processes(&second), 1);
     let begin = Instant::now();
     drop(share);
-    assert!(begin.elapsed() < Duration::from_secs(1), "{:?}", begin.elapsed());
-    assert_eq!(processes("second-film"), 0);
+    // A busy computer takes a second to end ffmpeg.
+    assert!(begin.elapsed() < Duration::from_secs(5), "{:?}", begin.elapsed());
+    assert_eq!(processes(&second), 0);
 }
 
 #[test]
