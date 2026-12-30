@@ -79,6 +79,8 @@ struct Chunk {
     next: u32,
     end: u32,
     process: Option<Child>,
+    /// Whether the graphics card makes them.
+    hardware: bool,
     /// The segment asked for last, and when.
     viewer: u32,
     used: Instant,
@@ -268,6 +270,7 @@ impl Live {
             next: first,
             end,
             process: Some(process),
+            hardware: hardware.is_some(),
             viewer: first,
             used: Instant::now(),
         });
@@ -278,9 +281,12 @@ impl Live {
 
     /// Notes the segments that a process completes, until it ends.
     fn follow(&self, id: u64, output: ChildStdout) {
-        // ffmpeg prints a segment's name once its file is complete.
+        // ffmpeg prints a segment's name once its file is closed.
         for name in BufReader::new(output).lines().map_while(Result::ok) {
             let Some(index) = name.strip_suffix(".ts").and_then(|index| index.parse::<u32>().ok()) else { continue };
+            if !self.is_complete(id, index) {
+                break;
+            }
             let mut state = self.lock();
             let Some(chunk) = state.chunks.iter_mut().find(|chunk| chunk.id == id) else { return };
             // The first file may be the run-up.
@@ -296,15 +302,39 @@ impl Live {
         let Some(chunk) = state.chunks.iter_mut().find(|chunk| chunk.id == id && chunk.process.is_some()) else {
             return;
         };
+        if chunk.next < chunk.end {
+            let log = fs::read_to_string(log_file(&chunk.directory)).unwrap_or_default();
+            let (made, wanted) = (chunk.next - chunk.first, chunk.end - chunk.first);
+            log::warn!("ffmpeg made only {made} of {wanted} segments for sharing: {}", log.trim());
+        }
         chunk.finish();
         if chunk.next == chunk.first {
-            let log = fs::read_to_string(log_file(&chunk.directory)).unwrap_or_default();
-            log::warn!("ffmpeg made no segments for sharing: {}", log.trim());
             let variant = chunk.variant.clone();
             state.software.push(variant);
             state.chunks.retain(|chunk| chunk.id != id);
         }
         self.changed.notify_all();
+    }
+
+    /// Whether a closed segment has its full length. When ffmpeg fails, it closes and lists the one it was at as well. Those from the processor count anyway, because another attempt would end at the same place.
+    fn is_complete(&self, id: u64, index: u32) -> bool {
+        loop {
+            {
+                let mut state = self.lock();
+                let Some(chunk) = state.chunks.iter_mut().find(|chunk| chunk.id == id) else { return false };
+                let Some(process) = chunk.process.as_mut() else { return false };
+                // Asked before looking for the file, which could still come otherwise.
+                let result = process.try_wait().ok().flatten();
+                // The next file is opened right after this one was closed.
+                if !chunk.hardware || chunk.directory.join(format!("{}.ts", index + 1)).exists() {
+                    return true;
+                }
+                if let Some(result) = result {
+                    return result.success();
+                }
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
     }
 
     /// Keeps only those waiting that want the same subtitles.
@@ -470,6 +500,58 @@ mod tests {
         (running, state.chunks.iter().map(|chunk| chunk.first..chunk.next).collect())
     }
 
+    fn wait_for_all(live: &Live) {
+        let begin = Instant::now();
+        while status(live).0 > 0 {
+            assert!(begin.elapsed() < Duration::from_secs(60));
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Follows a process that makes segments of 1.92 s and fails after `seconds`.
+    fn fail_after(seconds: u32, hardware: bool) -> (Option<Range<u32>>, usize) {
+        static NAMES: AtomicU64 = AtomicU64::new(0);
+        let name = format!("karfunkel-test-fail-{}-{}", std::process::id(), NAMES.fetch_add(1, Ordering::Relaxed));
+        let directory = env::temp_dir().join(name);
+        fs::create_dir_all(&directory).unwrap();
+        let live = Live::new(Media { duration: 130.0, ..Media::default() }, directory.clone());
+        let mut command = ffmpeg::command();
+        command.args(["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=20"]);
+        command.args(["-vf", &format!("scale=w='if(gt(t,{seconds}),0/0,320)':h=180:eval=frame")]);
+        command.args(["-c:v", "libx264", "-preset", "veryfast", "-force_key_frames", "1.92,3.84,5.76", "-bf", "0"]);
+        command.args(["-f", "stream_segment", "-segment_format", "mpegts", "-segment_times", "1.92,3.84,5.76"]);
+        command.args(["-segment_time_delta", "0.06", "-segment_list", "pipe:1", "-segment_list_type", "flat", "%d.ts"]);
+        command.current_dir(&directory).stdout(Stdio::piped()).stderr(File::create(log_file(&directory)).unwrap());
+        let mut process = ffmpeg::spawn(&mut command).unwrap();
+        let output = process.stdout.take().unwrap();
+        live.lock().chunks.push(Chunk {
+            id: u64::MAX,
+            variant: Variant::default(),
+            directory,
+            first: 0,
+            next: 0,
+            end: CHUNK,
+            process: Some(process),
+            hardware,
+            viewer: 0,
+            used: Instant::now(),
+        });
+        live.follow(u64::MAX, output);
+        let result = (status(&live).1.pop(), live.lock().software.len());
+        live.stop();
+        result
+    }
+
+    #[test]
+    fn segments_that_break_off_are_made_again() {
+        // ffmpeg lists the third one as well, although it ends too early.
+        assert_eq!(fail_after(5, true), (Some(0..2), 0));
+        // The first one already: the graphics card is of no use.
+        assert_eq!(fail_after(1, true), (None, 1));
+        // There is nothing better than what the processor makes.
+        assert_eq!(fail_after(5, false), (Some(0..3), 0));
+    }
+
     #[test]
     fn processes_run_only_as_long_as_they_are_needed() {
         let directory = env::temp_dir().join(format!("karfunkel-test-live-{}", std::process::id()));
@@ -486,24 +568,21 @@ mod tests {
         assert!(live.segment(variant, 50, || begin.elapsed() > Duration::from_millis(50)).is_none());
         assert_eq!(status(&live), (0, vec![]));
 
-        // Two viewers at different positions at the same time.
+        // Two viewers at different positions at the same time. While one waits, the process of the other one may end early.
         thread::scope(|scope| {
-            for first in [0, 32] {
+            for (first, count) in [(0, CHUNK), (32, 10)] {
                 let live = &live;
                 scope.spawn(move || {
-                    (first..first + 10).for_each(|index| drop(live.segment(variant, index, || false).unwrap()))
+                    (first..first + count).for_each(|index| drop(live.segment(variant, index, || false).unwrap()))
                 });
             }
         });
-        // A process ends by itself after its chunk, although nobody asks for more.
-        let begin = Instant::now();
-        while status(&live).0 > 0 {
-            assert!(begin.elapsed() < Duration::from_secs(20));
-            thread::sleep(Duration::from_millis(50));
-        }
+        wait_for_all(&live);
         let mut made = status(&live).1;
         made.sort_by_key(|range| range.start);
-        assert_eq!(made, [0..CHUNK, 32..32 + CHUNK]);
+        let segments: Vec<_> = made.iter().cloned().flatten().collect();
+        assert!((0..CHUNK).chain(32..42).all(|index| segments.contains(&index)), "{made:?}");
+        assert!(segments.is_sorted_by(|a, b| a < b), "made twice: {made:?}");
 
         // The next chunk ends where existing segments begin.
         (30..33).for_each(|index| drop(live.segment(variant, index, || false).unwrap()));
@@ -511,9 +590,21 @@ mod tests {
 
         // Another quality has segments of its own, and both can go on.
         let small = Variant { quality: Some(360), ..Variant::default() };
-        let [large, small] = [variant, &small].map(|variant| live.segment(variant, 5, || false).unwrap().metadata());
-        assert!(large.unwrap().len() > small.unwrap().len() * 2);
-        assert!(status(&live).1.contains(&(0..CHUNK)));
+        let sizes =
+            [variant, &small].map(|variant| live.segment(variant, 5, || false).unwrap().metadata().unwrap().len());
+        assert!(sizes[0] > sizes[1] * 2);
+        assert!(made.iter().all(|range| status(&live).1.contains(range)));
+        // A process ends by itself after its chunk, although nobody asks for more.
+        wait_for_all(&live);
+        assert!(status(&live).1.contains(&(5..5 + CHUNK)));
+
+        // Another process takes over from one that crashes.
+        drop(live.segment(&small, 40, || false).unwrap());
+        for process in live.lock().chunks.iter_mut().filter_map(|chunk| chunk.process.as_mut()) {
+            process.kill().unwrap();
+        }
+        (41..60).for_each(|index| drop(live.segment(&small, index, || false).unwrap()));
+        assert!(!status(&live).1.contains(&(40..68)) && live.lock().software.is_empty());
 
         live.stop();
         assert_eq!(status(&live), (0, vec![]));
