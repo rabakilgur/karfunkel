@@ -35,7 +35,7 @@ pub struct Subtitle {
 }
 
 impl Subtitle {
-    /// Pictures can only be burnt into the video.
+    /// Pictures can only be shown as part of the video.
     pub fn is_picture(&self) -> bool {
         matches!(self.codec.as_str(), "hdmv_pgs_subtitle" | "dvd_subtitle" | "dvb_subtitle" | "xsub")
     }
@@ -287,6 +287,58 @@ fn in_utf8(file: &Path) -> io::Result<Option<String>> {
     Ok(Some(String::from_utf16_lossy(&text)))
 }
 
+/// Subtitles, ready to be burnt in.
+#[derive(Clone, Debug)]
+pub enum Burnt {
+    Pictures(Pictures),
+    /// A file with nothing but them, with the times of the video.
+    Text(PathBuf),
+}
+
+impl Burnt {
+    /// Takes up to a few seconds, and longer for text in a large file on a slow drive. `directory` is where a copy goes. `None` if they cannot be read.
+    pub fn prepare(
+        video: &Path,
+        duration: f64,
+        subtitle: &Subtitle,
+        directory: &Path,
+        processes: &Processes,
+    ) -> Option<Self> {
+        if subtitle.is_picture() {
+            return Pictures::prepare(video, duration, subtitle, directory, processes).map(Self::Pictures);
+        }
+        // shortcut: fonts that come with the video are not used, extract them as well if anyone misses them.
+        let new_file = |extension| directory.join(format!("{}.{extension}", unique_number()));
+        let (copy, text) = (new_file("ass"), new_file("txt"));
+        let mut command = ffmpeg::command();
+        command.args(["-v", "error"]);
+        match &subtitle.file {
+            None => command.arg("-i").arg(video),
+            Some(file) => {
+                // As for WebVTT, times count from zero and not from the first subtitle.
+                command.args(["-copyts", "-i"]);
+                match in_utf8(file).ok()? {
+                    Some(content) => {
+                        fs::write(&text, content).ok()?;
+                        command.arg(&text)
+                    }
+                    None => command.arg(file),
+                }
+            }
+        };
+        command.args(["-map", &format!("0:{}", subtitle.stream)]).arg(&copy);
+        let process = processes.spawn(command.stdout(Stdio::null()).stderr(Stdio::null()));
+        let is_done = process.is_ok_and(|process| succeeds(&process));
+        let _ = fs::remove_file(text);
+        if !is_done {
+            log::warn!("cannot copy subtitles for sharing");
+            let _ = fs::remove_file(copy);
+            return None;
+        }
+        Some(Self::Text(copy))
+    }
+}
+
 /// Picture subtitles, ready to be burnt in.
 #[derive(Clone, Debug)]
 pub struct Pictures {
@@ -298,8 +350,8 @@ pub struct Pictures {
 }
 
 impl Pictures {
-    /// Takes up to a few seconds. `directory` is where a copy of subtitles in a file of their own goes. `None` if they cannot be read.
-    pub fn prepare(
+    /// `directory` is where a copy of subtitles in a file of their own goes.
+    fn prepare(
         video: &Path,
         duration: f64,
         subtitle: &Subtitle,

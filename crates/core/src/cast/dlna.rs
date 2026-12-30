@@ -44,6 +44,8 @@ pub struct Services {
     /// Where it says how loud it can get.
     volume_limits: Option<Url>,
     formats: Option<Service>,
+    /// Whether it is a TV with Hisense's VIDAA. Those take playlists without saying so, and never ask for subtitles.
+    is_vidaa: bool,
 }
 
 /// Asks a device for its name, its services and what it plays.
@@ -53,7 +55,7 @@ pub(super) fn describe(network: Network, url: &Url) -> Result<Device> {
     let (name, services) = read_description(&reply.body, url).context("it plays nothing")?;
     let formats = services.formats(network);
     let is_speaker = !formats.is_empty() && !formats.iter().any(|kind| kind == "*" || kind.starts_with("video/"));
-    Ok(Device { name, is_speaker, address: Address::Dlna(services) })
+    Ok(Device { name, is_speaker, address: Address::Dlna(Box::new(services)) })
 }
 
 impl Services {
@@ -105,6 +107,7 @@ fn read_description(xml: &str, url: &Url) -> Option<(String, Services)> {
         volume: find("RenderingControl", "controlURL"),
         volume_limits: find("RenderingControl", "SCPDURL").map(|(_, url)| url),
         formats: find("ConnectionManager", "controlURL"),
+        is_vidaa: xml.contains("vidaa_support=1"),
     };
     let name = element(xml, "friendlyName").map(unescape).filter(|name| !name.is_empty());
     Some((name.unwrap_or_else(|| url.address.ip().to_string()), found))
@@ -124,6 +127,8 @@ pub struct Renderer {
     offset: f64,
     /// Whether it has played anything of the current clip.
     played: bool,
+    /// The lowest position it has reported since it was given the current clip.
+    lowest: Option<f64>,
     /// Why it did not want to play yet.
     refusal: Option<String>,
     /// Whether it still has to get to where it is to start, or to pause there. Most devices only do that once they play, and some not at once.
@@ -160,6 +165,7 @@ impl Renderer {
             current: None,
             offset: 0.,
             played: false,
+            lowest: None,
             refusal: None,
             starting: false,
             seek: None,
@@ -249,16 +255,18 @@ impl Renderer {
         let position = self.ask(transport, "GetPositionInfo", ID)?;
         let at = Instant::now();
         let broken = element(&state, "CurrentTransportStatus").is_some_and(|status| status.trim() == "ERROR_OCCURRED");
-        let time = element(&position, "RelTime").and_then(read_time).map(|time| self.in_the_file(time, at));
+        let reported = element(&position, "RelTime").and_then(read_time);
+        let time = reported.map(|time| self.in_the_file(time, at));
         let since = self.loaded.elapsed();
+        let has_begun = self.has_begun(reported);
         let mut phase = match element(&state, "CurrentTransportState").unwrap_or_default().trim() {
-            "PLAYING" => Phase::Playing,
-            "PAUSED_PLAYBACK" => Phase::Paused,
+            "PLAYING" if has_begun => Phase::Playing,
+            "PAUSED_PLAYBACK" if has_begun => Phase::Paused,
             _ if !self.played && (broken || since > LOAD_PATIENCE) => {
                 Phase::Failed("the TV can't play this file".into())
             }
             "TRANSITIONING" if self.played => Phase::Buffering,
-            "TRANSITIONING" => Phase::Loading,
+            "TRANSITIONING" | "PLAYING" | "PAUSED_PLAYBACK" => Phase::Loading,
             _ if !self.played => match self.refusal.clone() {
                 Some(refusal) if since > PLAY_PATIENCE => Phase::Failed(refusal),
                 None if self.told.elapsed() > START => Phase::Failed("the TV can't play this file".into()),
@@ -289,6 +297,20 @@ impl Renderer {
         }
         self.status.phase = phase;
         Ok(())
+    }
+
+    /// Whether a device that says that it plays really does. VIDAA says so while it still loads, at the position where the last file was. Only a position that moves shows that it has begun.
+    fn has_begun(&mut self, reported: Option<f64>) -> bool {
+        let Some(time) = reported.filter(|_| self.services.is_vidaa && !self.played) else { return true };
+        let lowest = self.lowest.map_or(time, |lowest| lowest.min(time));
+        self.lowest = Some(lowest);
+        time > lowest
+    }
+
+    /// The folder of the version with the wanted subtitles in the picture, if this device needs that.
+    fn burnt<'a>(&self, source: &'a Source) -> Option<&'a String> {
+        let shown = source.shown.and_then(|index| source.subtitles.get(index));
+        shown.filter(|_| self.services.is_vidaa)?.burnt.as_ref()
     }
 
     /// Most devices count from where a converted version starts, but some read its timestamps, which are those of the file.
@@ -364,17 +386,26 @@ impl Receiver for Renderer {
             };
             [kind].iter().chain(others).copied().find(|kind| known(kind))
         };
+        let burnt = self.burnt(source);
         let file = source.file.as_ref().and_then(|(path, kind)| {
             // Without a converted version, it is worth a try.
             let kind = named(kind).or(source.stream.is_none().then_some(*kind))?;
             Some(Clip { form: Form::File, url: format!("{base}{path}"), kind })
         });
-        let stream = source.stream.as_ref().map(|path| Clip {
-            form: Form::Endless,
-            url: format!("{base}{path}"),
-            kind: "video/mpeg",
+        let folder = burnt.or(source.stream.as_ref()).map(|path| format!("{base}{path}"));
+        // shortcut: only devices that are known to play playlists get one and can jump in the converted version, add others once somebody has tried them.
+        let playlist = folder.as_ref().filter(|_| self.services.is_vidaa).map(|folder| Clip {
+            form: Form::Playlist,
+            url: format!("{folder}index.m3u8"),
+            kind: "application/vnd.apple.mpegurl",
         });
-        file.into_iter().chain(stream).collect()
+        let stream = folder.map(|url| Clip { form: Form::Endless, url, kind: "video/mpeg" });
+        let mut clips: Vec<_> = file.into_iter().chain(playlist).chain(stream).collect();
+        if burnt.is_some() && clips[0].form == Form::File {
+            // Without the subtitles, it is better than nothing.
+            clips.rotate_left(1);
+        }
+        clips
     }
 
     fn load(&mut self, source: &Source, clip: &Clip, base: &str, time: f64, playing: bool) -> Result<()> {
@@ -386,8 +417,10 @@ impl Receiver for Renderer {
             (self.offset, self.seek) = (start, None);
         }
         (self.starting, self.playing, self.played, self.tries, self.refusal) = (true, playing, false, 0, None);
+        self.lowest = None;
         (self.status.phase, self.status.time, self.status.at) = (Phase::Loading, time, Instant::now());
-        let shown = source.shown.and_then(|index| source.subtitles.get(index));
+        let shown = source.shown.filter(|_| self.burnt(source).is_none());
+        let shown = shown.and_then(|index| source.subtitles.get(index));
         let metadata = metadata(source, clip, &url, shown, base);
         self.current = Some((source.clone(), clip.clone(), base.to_owned()));
         // Some take nothing new while they play, others refuse to stop when they don't.
@@ -495,11 +528,14 @@ impl Receiver for Renderer {
 /// What devices want to know about a file before they play it. Subtitles are in it twice, as no two makers agree on where they belong.
 fn metadata(source: &Source, clip: &Clip, url: &str, shown: Option<&Text>, base: &str) -> String {
     let class = if source.is_video { "object.item.videoItem" } else { "object.item.audioItem.musicTrack" };
-    let seekable =
-        if clip.form == Form::File { "DLNA.ORG_OP=01;DLNA.ORG_CI=0" } else { "DLNA.ORG_OP=00;DLNA.ORG_CI=1" };
+    let seekable = match clip.form {
+        Form::File => "DLNA.ORG_OP=01;DLNA.ORG_CI=0",
+        Form::Playlist => "DLNA.ORG_OP=01;DLNA.ORG_CI=1",
+        Form::Endless => "DLNA.ORG_OP=00;DLNA.ORG_CI=1",
+    };
     let duration = source
         .duration
-        .filter(|_| clip.form == Form::File)
+        .filter(|_| clip.form != Form::Endless)
         .map(|duration| format!(" duration=\"{}\"", write_time(duration)));
     let subtitles = shown.map(|text| {
         let url = escape(&format!("{base}{}.srt", text.path));

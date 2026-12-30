@@ -722,6 +722,76 @@ fn picture_subtitles_are_burnt_in() {
 }
 
 #[test]
+fn text_subtitles_can_be_burnt_in() {
+    let directory = Directory::new("burnt");
+    let srt = directory.file("own.srt", "1\n00:00:08,000 --> 00:00:14,000\nGrüße\n".as_bytes());
+    // In Windows' old encoding, which ffmpeg does not know.
+    let old = directory.file("it's [old], 100%.srt", b"1\r\n00:00:08,000 --> 00:00:14,000\r\nGr\xFC\xDFe\r\n");
+    let plain = directory.clip("plain.mkv", "color=c=black:s=1280x720:r=24:d=24 -c:v libx264 -preset ultrafast");
+    let video = directory.0.join("video.mkv");
+    let mut command = ffmpeg::command();
+    command.args(["-v", "error", "-i"]).arg(&plain).arg("-i").arg(&srt);
+    assert!(command.args(["-map", "0", "-map", "1", "-c", "copy"]).arg(&video).status().unwrap().success());
+
+    let external = |file: &Path| Subtitle { file: Some(file.into()), ..subtitle(0, "subrip") };
+    let subtitles = vec![subtitle(1, "subrip"), external(&srt), external(&old)];
+    let offer = Offer { subtitles, ..Offer::default() };
+    let share = Share::start_at(Media { width: 1280, height: 720, ..media(&video, 24.0) }, offer, LOCAL).unwrap();
+    // The bright pixels in the lower and in the upper half of the first picture of a segment.
+    let bright = |url: &str, index: u32| {
+        let segment = get(&share, &format!("{url}{index}.ts"), "");
+        assert_eq!(segment.status, 200, "{url}");
+        let file = directory.file(&format!("bright-{index}.ts"), &segment.body);
+        let picture = decode(&file, "-frames:v 1 -f rawvideo -pix_fmt gray");
+        let count = |half: &[u8]| half.iter().filter(|&&pixel| pixel > 200).count();
+        (count(&picture[1280 * 360..]), count(&picture[..1280 * 360]))
+    };
+    let burnt: Vec<_> =
+        share.source("Film".into(), None).subtitles.into_iter().map(|text| text.burnt.unwrap()).collect();
+    let counts = burnt.iter().map(|url| {
+        assert_eq!((bright(url, 3), bright(url, 8)), ((0, 0), (0, 0)));
+        bright(url, 5)
+    });
+    let counts: Vec<_> = counts.collect();
+    assert!(counts[0].0 > 500 && counts[0].1 == 0, "{counts:?}");
+    assert!(counts.iter().all(|count| *count == counts[0]), "the same text looks the same: {counts:?}");
+}
+
+#[test]
+fn the_chosen_sound_comes_first() {
+    let directory = Directory::new("sound");
+    let sounds = "color=s=320x180:r=10:d=8 -f lavfi -i sine=f=300:d=8 -f lavfi -i sine=f=900:d=8 -map 0 -map 1 -map 2 -c:v libx264 -preset ultrafast -c:a aac -metadata:s:a:0 language=ger -metadata:s:a:1 language=eng";
+    for name in ["two.mkv", "two.mp4"] {
+        let path = directory.clip(name, sounds);
+        let share = |stream| {
+            let media = Media { audio_stream: Some(stream), width: 320, height: 180, ..media(&path, 8.0) };
+            Share::start_at(media, Offer::default(), LOCAL).unwrap()
+        };
+        let first = share(1);
+        assert_eq!(first.source("Film".into(), None).file.unwrap().0, first.file().0);
+        let second = share(2);
+        let file = second.source("Film".into(), None).file;
+        if name == "two.mp4" {
+            assert_eq!(file, None);
+            continue;
+        }
+        let url = file.unwrap().0;
+        let (whole, original) = (get(&second, &url, "").body, fs::read(&path).unwrap());
+        assert_eq!(whole.len(), original.len());
+        let part = get(&second, &url, "Range: bytes=200-900\r\n");
+        assert_eq!((part.status, &part.body[..]), (206, &whole[200..=900]));
+        let changed = directory.file("changed.mkv", &whole);
+        let (text, sound) = (describe(&changed), "-map 0:a:0 -f s16le");
+        assert!(text.find("(eng): Audio").unwrap() < text.find("(ger): Audio").unwrap(), "{text}");
+        assert!(decode(&changed, sound) == decode(&path, "-map 0:a:1 -f s16le"), "it sounds like the second one");
+        assert!(decode(&changed, "-map 0:v -f rawvideo") == decode(&path, "-map 0:v -f rawvideo"));
+        // What is no sound cannot be chosen.
+        assert_eq!(share(9).source("Film".into(), None).file, None);
+        assert_eq!(get(&first, &first.file().0.replace("/two", "/sound/two"), "").status, 404);
+    }
+}
+
+#[test]
 fn the_page_knows_the_offer() {
     let directory = Directory::new("offer");
     let path = directory.file("clip.mp4", b"clip");

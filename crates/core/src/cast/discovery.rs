@@ -13,8 +13,7 @@ use std::{
 };
 
 use super::{
-    Address, Device,
-    dlna::{self, Services},
+    Address, Device, dlna,
     network::{Network, Url},
 };
 
@@ -249,7 +248,7 @@ impl Device {
     fn is(&self, other: &Self) -> bool {
         match (&self.address, &other.address) {
             (Address::Chromecast(a), Address::Chromecast(b)) => a == b,
-            (Address::Dlna(Services { transport: a, .. }), Address::Dlna(Services { transport: b, .. })) => a == b,
+            (Address::Dlna(a), Address::Dlna(b)) => a.transport == b.transport,
             _ => false,
         }
     }

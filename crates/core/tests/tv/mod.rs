@@ -40,6 +40,12 @@ pub struct Screen {
     pub fussy: bool,
     /// Starts its player without saying which request that answers.
     pub vague: bool,
+    /// As a DLNA TV by Hisense: it plays HLS without saying so and shows no subtitles. While it loads, it says that it plays where it was in the last file, and ignores jumps.
+    pub vidaa: bool,
+    /// How long it takes to load.
+    pub slow: Duration,
+    /// Where it was in the last file.
+    old: f64,
     ready: Instant,
     jumps: u32,
     media: i64,
@@ -74,6 +80,10 @@ impl Screen {
 
     pub fn has(&self, line: &str) -> usize {
         self.log.iter().filter(|known| known.contains(line)).count()
+    }
+
+    fn is_behind(&self) -> bool {
+        self.vidaa && self.state == "TRANSITIONING"
     }
 
     fn note(&mut self, line: impl Into<String>) {
@@ -118,6 +128,9 @@ impl Tv {
             refuses: "nothing".into(),
             fussy: false,
             vague: false,
+            vidaa: false,
+            slow: Duration::ZERO,
+            old: 0.,
             ready: Instant::now(),
             jumps: 0,
             media: 0,
@@ -178,6 +191,8 @@ impl Tv {
         let refused = kind.contains(&self.screen().refuses);
         let tv = self.clone();
         thread::spawn(move || {
+            let slow = tv.screen().slow;
+            thread::sleep(slow);
             let mut ok = !refused;
             let mut fetch = |url: &str| {
                 let (status, head, body) = tv
@@ -190,10 +205,12 @@ impl Tv {
                 if url.ends_with(".m3u8") {
                     let list = String::from_utf8(body).unwrap();
                     let segments: Vec<_> = list.lines().filter(|line| line.ends_with(".ts")).collect();
-                    let wanted = segments[((time / 1.92) as usize).min(segments.len() - 1)];
-                    let segment = fetch(&url.replace("index.m3u8", wanted));
-                    assert_eq!(segment.first(), Some(&0x47), "a transport stream");
-                } else if url.ends_with(".ts") {
+                    let wanted = segments.get((time / 1.92) as usize).or(segments.last());
+                    if let Some(wanted) = wanted {
+                        let segment = fetch(&url.replace("index.m3u8", wanted));
+                        assert_eq!(segment.first(), Some(&0x47), "a transport stream");
+                    }
+                } else if url.ends_with(".ts") && body != b"Not found" {
                     assert_eq!(body.first(), Some(&0x47), "a transport stream");
                 }
                 let subtitles = tv.screen().subtitles.clone();
@@ -546,6 +563,10 @@ fn answer_soap(tv: &Tv, mut stream: TcpStream, formats: &str) {
     let clock = |time: f64| format!("{}:{:02}:{:02}", time as u64 / 3600, time as u64 / 60 % 60, time as u64 % 60);
     let mut status = 200;
     let answer = match (path, action) {
+        ("/description.xml", _) if tv.screen().vidaa => DESCRIPTION.replace(
+            "<serviceList>",
+            "<modelDescription>#CAP# region=0 vidaa_support=1</modelDescription><serviceList>",
+        ),
         ("/description.xml", _) => DESCRIPTION.into(),
         ("/volume.xml", _) => VOLUME.into(),
         (_, "GetProtocolInfo") => {
@@ -580,6 +601,7 @@ fn answer_soap(tv: &Tv, mut stream: TcpStream, formats: &str) {
                 .nth(1)
                 .map(|rest| rest.split('<').next().unwrap().to_owned())
                 .into_iter()
+                .filter(|_| !screen.vidaa)
                 .collect();
             screen.url = Some(url);
             screen.reason = None;
@@ -611,6 +633,7 @@ fn answer_soap(tv: &Tv, mut stream: TcpStream, formats: &str) {
             tv.screen().jumps = 1;
             refusal(&mut status)
         }
+        (_, "Seek") if tv.screen().is_behind() => String::new(),
         (_, "Seek") if ["PLAYING", "PAUSED"].contains(&tv.screen().state) => {
             let target = element(&body, "Target")
                 .unwrap()
@@ -621,12 +644,14 @@ fn answer_soap(tv: &Tv, mut stream: TcpStream, formats: &str) {
             String::new()
         }
         (_, "Stop") => {
+            tv.screen().old = time;
             tv.screen().set("IDLE", 0.);
             String::new()
         }
         (_, "GetTransportInfo") => {
             let Screen { fussy, jumps, since, state, .. } = tv.screen().clone();
             let state = match state {
+                _ if tv.screen().is_behind() => "PLAYING",
                 "PLAYING" if fussy && jumps == 0 && since.elapsed() < Duration::from_millis(1500) => "PAUSED_PLAYBACK",
                 "PAUSED" => "PAUSED_PLAYBACK",
                 "IDLE" => "STOPPED",
@@ -638,7 +663,8 @@ fn answer_soap(tv: &Tv, mut stream: TcpStream, formats: &str) {
             )
         }
         (_, "GetPositionInfo") => {
-            let Screen { url, fussy, .. } = tv.screen().clone();
+            let Screen { url, fussy, old, .. } = tv.screen().clone();
+            let time = if tv.screen().is_behind() { old } else { time };
             let first =
                 url.as_deref().and_then(|url| url.split("/from-").nth(1)?.strip_suffix(".ts")?.parse::<f64>().ok());
             format!("<RelTime>{}</RelTime>", clock(time + first.filter(|_| fussy).unwrap_or_default() * 1.92))

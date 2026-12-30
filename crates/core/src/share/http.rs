@@ -19,6 +19,7 @@ use super::{
     live::Variant,
     page,
     subtitles::{Reader, to_srt},
+    tracks::Patched,
 };
 
 const MAX_CONNECTIONS: usize = 64;
@@ -298,17 +299,22 @@ fn answer_viewer(shared: &Shared, stream: &TcpStream, request: &Request) -> io::
         if request.header("accept").is_some_and(|kinds| kinds.contains("text/html")) {
             return text("text/html; charset=utf-8", "", &page(shared));
         }
-        let location = format!("Location: {}\r\n", shared.file_url());
+        let location = format!("Location: {}\r\n", shared.file_url(false));
         return send(stream, request, "302 Found", "text/plain", &location, 0, io::empty()).map(|()| true);
     }
     if path == "/hls.js" {
         return text("text/javascript; charset=utf-8", "", include_str!("hls.light.min.js"));
     }
-    if path == format!("/video/{}/{}", shared.generation, shared.name)
-        && let Ok(file) = File::open(&shared.media.path)
-    {
-        let headers = dlna_headers(shared, request, true);
-        return send_file(stream, request, shared.media.content_type(), &headers, file).map(|()| true);
+    if let Some(path) = path.strip_prefix(&format!("/video/{}/", shared.generation)) {
+        let name = path.strip_prefix("sound/").filter(|_| shared.sound.is_some());
+        let patch = shared.sound.as_ref().filter(|_| name.is_some());
+        if name.unwrap_or(path) == shared.name
+            && let Ok(file) = File::open(&shared.media.path)
+        {
+            let headers = dlna_headers(shared, request, true);
+            let file = Patched { file, patch };
+            return send_file(stream, request, shared.media.content_type(), &headers, file).map(|()| true);
+        }
     }
     if let Some(id) = path.strip_prefix(&shared.texts_url()).and_then(|name| name.strip_suffix(".srt"))
         && let Some(subtitle) = shared.subtitle(id).filter(|subtitle| subtitle.is_text())
@@ -431,8 +437,15 @@ fn send_endless(
     Err(ErrorKind::ConnectionAborted.into())
 }
 
-fn send_file(stream: &TcpStream, request: &Request, kind: &str, headers: &str, mut file: File) -> io::Result<()> {
-    let size = file.metadata()?.len();
+fn send_file(
+    stream: &TcpStream,
+    request: &Request,
+    kind: &str,
+    headers: &str,
+    mut file: impl Read + Seek,
+) -> io::Result<()> {
+    let size = file.seek(SeekFrom::End(0))?;
+    file.rewind()?;
     let common = format!("Accept-Ranges: bytes\r\n{FOR_ALL}{headers}");
     match request.range().map_or(Range::Everything, |range| parse_range(range, size)) {
         Range::Everything => send(stream, request, "200 OK", kind, &common, size, file),

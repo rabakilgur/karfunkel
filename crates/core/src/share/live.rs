@@ -19,7 +19,7 @@ use anyhow::{Context, Result};
 
 use super::{
     Media, Subtitle,
-    subtitles::{Pictures, Processes},
+    subtitles::{Burnt, Pictures, Processes},
 };
 use crate::ffmpeg;
 
@@ -44,7 +44,7 @@ const SUBTITLE_MARGIN: u64 = 10_000;
 pub struct Variant {
     /// The height of a 16:9 picture, or `None` for the video's own size.
     pub quality: Option<u32>,
-    /// Picture subtitles that become part of the video.
+    /// Subtitles that become part of the video.
     pub burnt: Option<Subtitle>,
 }
 
@@ -52,9 +52,9 @@ pub struct Live {
     media: Media,
     directory: PathBuf,
     segments: u32,
-    /// Picture subtitles by their names.
-    pictures: Mutex<HashMap<String, Arc<Mutex<Option<Pictures>>>>>,
-    /// Those that prepare picture subtitles.
+    /// Subtitles to burn in, by their names.
+    burnt: Mutex<HashMap<String, Arc<Mutex<Option<Burnt>>>>>,
+    /// Those that prepare them.
     processes: Processes,
     state: Mutex<State>,
     changed: Condvar,
@@ -137,7 +137,7 @@ impl Live {
             media,
             directory,
             segments: segments as u32,
-            pictures: Mutex::default(),
+            burnt: Mutex::default(),
             processes: Processes::default(),
             state: Mutex::default(),
             changed: Condvar::new(),
@@ -175,8 +175,8 @@ impl Live {
         }
         // The first calls take a moment, so they have to come before the lock.
         hardware_encoder();
-        let pictures = match &variant.burnt {
-            Some(subtitle) => Some(self.pictures(subtitle)?),
+        let burnt = match &variant.burnt {
+            Some(subtitle) => Some(self.prepare(subtitle)?),
             None => None,
         };
         let mut state = self.lock();
@@ -205,7 +205,7 @@ impl Live {
                     break None;
                 }
                 attempts += 1;
-                if let Err(error) = self.start(&mut state, variant, pictures.as_ref(), index) {
+                if let Err(error) = self.start(&mut state, variant, burnt.as_ref(), index) {
                     log::warn!("cannot transcode for sharing: {error:#}");
                     break None;
                 }
@@ -239,13 +239,7 @@ impl Live {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn start(
-        self: &Arc<Self>,
-        state: &mut State,
-        variant: &Variant,
-        pictures: Option<&Pictures>,
-        first: u32,
-    ) -> Result<()> {
+    fn start(self: &Arc<Self>, state: &mut State, variant: &Variant, burnt: Option<&Burnt>, first: u32) -> Result<()> {
         static CHUNKS: AtomicU64 = AtomicU64::new(0);
         if state.chunks.len() >= MAX_CHUNKS {
             let oldest = state.chunks.iter().filter(|chunk| chunk.process.is_none()).min_by_key(|chunk| chunk.used);
@@ -268,7 +262,7 @@ impl Live {
         // Subtitles that cannot be read say nothing about the video.
         let fails = state.software.iter().any(|failed| failed.burnt.is_none() || failed == variant);
         let hardware = if fails { None } else { hardware_encoder() };
-        self.add_arguments(&mut command, variant.quality, pictures, first, end, hardware);
+        self.add_arguments(&mut command, variant.quality, burnt, first, end, hardware);
         command.current_dir(&directory).stdout(Stdio::piped()).stderr(File::create(log_file(&directory))?);
         let mut process = ffmpeg::spawn(&mut command).context("ffmpeg did not start")?;
         let output = process.stdout.take().context("ffmpeg has no output")?;
@@ -348,26 +342,30 @@ impl Live {
     }
 
     /// Keeps only those waiting that want the same subtitles.
-    fn pictures(&self, subtitle: &Subtitle) -> Option<Pictures> {
-        let known =
-            self.pictures.lock().unwrap_or_else(PoisonError::into_inner).entry(subtitle.id()).or_default().clone();
-        let mut pictures = known.lock().unwrap_or_else(PoisonError::into_inner);
-        if pictures.is_none() {
+    fn prepare(&self, subtitle: &Subtitle) -> Option<Burnt> {
+        let known = self.burnt.lock().unwrap_or_else(PoisonError::into_inner).entry(subtitle.id()).or_default().clone();
+        let mut burnt = known.lock().unwrap_or_else(PoisonError::into_inner);
+        if burnt.is_none() {
             let (path, duration) = (&self.media.path, self.media.duration);
-            *pictures = Pictures::prepare(path, duration, subtitle, &self.directory, &self.processes);
+            *burnt = Burnt::prepare(path, duration, subtitle, &self.directory, &self.processes);
         }
-        pictures.clone()
+        burnt.clone()
     }
 
     fn add_arguments(
         &self,
         command: &mut Command,
         quality: Option<u32>,
-        pictures: Option<&Pictures>,
+        burnt: Option<&Burnt>,
         first: u32,
         end: u32,
         hardware: Option<&str>,
     ) {
+        let (pictures, text) = match burnt {
+            Some(Burnt::Pictures(pictures)) => (Some(pictures), None),
+            Some(Burnt::Text(file)) => (None, file.file_name()),
+            None => (None, None),
+        };
         let from = start(first).saturating_sub(MARGIN);
         let is_last = end == self.segments;
         let to = if is_last { (self.media.duration * 1000.0) as u64 } else { start(end) + MARGIN };
@@ -406,12 +404,14 @@ impl Live {
             _ => String::new(),
         };
         let (from_time, to_time, samples) = (time(from), time(to), from * 48);
+        // ffmpeg runs in a folder beside the file, whose name is a number. So there is nothing in it to escape.
+        let text = text.map(|name| format!(",subtitles=filename=../{}", name.display())).unwrap_or_default();
         let (width, height) = frame(quality);
         let video = format!(
             "{rate},tpad=stop=-1:stop_mode=clone,{rate}:start_time={from_time},trim=end={to_time},\
              scale=w='min(if(gt(dar,1),{width},{height}),iw*max(1,sar))':h='min(if(gt(dar,1),{height},{width}),ih*max(1,1/sar))'\
              :force_original_aspect_ratio=decrease:force_divisible_by=2:reset_sar=1:out_range=tv,\
-             {tone_mapping}format=yuv420p"
+             {tone_mapping}format=yuv420p{text}"
         );
         // Silence fills gaps and the time after the sound's end.
         let audio = format!(

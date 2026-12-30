@@ -12,7 +12,7 @@ use std::{
 };
 
 use karfunkel_core::{
-    cast::{Cast, Device, End, Network, Order, Phase, Report, Search, Status},
+    cast::{Cast, Device, End, Network, Order, Phase, Report, Search, Source, Status},
     ffmpeg,
     share::{Media, Offer, SOURCE, Share, Subtitle},
 };
@@ -252,6 +252,68 @@ fn a_dlna_tv_gets_one_long_stream() {
     let screen = room.tv.screen().clone();
     assert_eq!(screen.has("type video/mpeg"), 2, "a jump starts another stream: {screen:#?}");
     assert!(screen.url.as_ref().unwrap().ends_with("/from-23.ts"), "{screen:#?}");
+}
+
+#[test]
+fn a_tv_by_hisense_jumps_and_shows_subtitles() {
+    let clip = Clip::new("l.mkv", H264);
+    let share = clip.share("mkv", "h264", "aac");
+    let tv = tv::dlna("video/x-matroska video/mpeg");
+    (tv.screen().vidaa, tv.screen().slow) = (true, Duration::from_secs(2));
+    let room = Room::new(tv, false);
+    let mut source = share.source("Film".into(), None);
+    // It only shows subtitles that are in the picture.
+    room.cast.load(1, source.clone(), 20., true);
+    plays_and_obeys(&room, 20.);
+    let screen = room.tv.screen().clone();
+    let url = screen.url.as_ref().unwrap();
+    assert!(url.contains("/live/") && url.contains('+') && url.ends_with("/index.m3u8"), "{screen:#?}");
+    assert_eq!(screen.has("SetAVTransportURI"), 1, "a jump does not load it again: {screen:#?}");
+    // Without them it gets the file, and goes on where it was.
+    source.shown = None;
+    room.cast.load(2, source, 45., true);
+    let end = Instant::now() + Duration::from_secs(8);
+    let mut last = None;
+    while Instant::now() < end {
+        if let Ok(Report::Status(2, status)) = room.reports.recv_timeout(Duration::from_millis(100)) {
+            if status.phase == Phase::Playing {
+                assert!((44.0..60.).contains(&status.time), "{status:?}, {:#?}", room.tv.screen());
+            }
+            last = Some(status);
+        }
+    }
+    assert_eq!(last.unwrap().phase, Phase::Playing);
+    let screen = room.tv.screen().clone();
+    assert!(screen.url.as_ref().unwrap().contains("/video/") && screen.time() > 44., "{screen:#?}");
+}
+
+#[test]
+fn a_tv_by_hisense_is_not_believed_before_it_has_begun() {
+    let clip = Clip::new("m.mkv", H264);
+    let share = clip.share("mkv", "h264", "aac");
+    let start = |change: &dyn Fn(&mut tv::Screen), source: Source, address: &str| {
+        let tv = tv::dlna("video/x-matroska video/mpeg");
+        tv.screen().vidaa = true;
+        change(&mut tv.screen());
+        let room = Room::new(tv, false);
+        room.cast.load(1, source, 40., true);
+        room.wait_for(1, Phase::Playing, 40.);
+        let screen = room.tv.screen().clone();
+        assert!(screen.url.as_ref().unwrap().contains(address) && screen.time() > 39., "{screen:#?}");
+    };
+    let source = share.source("Film".into(), None);
+    let mut unreadable = source.clone();
+    unreadable.subtitles[source.shown.unwrap()].burnt = Some("/live/1/1080+9/".into());
+    let plain = Source { shown: None, ..source.clone() };
+    std::thread::scope(|scope| {
+        // The first segment can take long, as all subtitles have to be read before.
+        scope.spawn(|| start(&|screen| screen.slow = Duration::from_secs(12), source, "/index.m3u8"));
+        let refuses = |screen: &mut tv::Screen| {
+            (screen.slow, screen.refuses) = (Duration::from_secs(2), "matroska".into());
+        };
+        scope.spawn(move || start(&refuses, plain, "/index.m3u8"));
+        scope.spawn(|| start(&|_| {}, unreadable, "/video/"));
+    });
 }
 
 #[test]

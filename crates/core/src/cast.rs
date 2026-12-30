@@ -39,7 +39,7 @@ pub struct Device {
 #[derive(Clone, Debug, PartialEq)]
 enum Address {
     Chromecast(SocketAddrV4),
-    Dlna(Services),
+    Dlna(Box<Services>),
 }
 
 /// What a TV is to play. The paths are those of the server that shares it.
@@ -69,6 +69,8 @@ pub struct Text {
     pub path: String,
     pub title: String,
     pub language: Option<String>,
+    /// The folder of a converted version that has them in the picture, for TVs that show none themselves.
+    pub burnt: Option<String>,
 }
 
 /// What a TV does.

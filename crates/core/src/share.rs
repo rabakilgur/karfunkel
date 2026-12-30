@@ -3,6 +3,7 @@
 mod http;
 pub(crate) mod live;
 mod subtitles;
+mod tracks;
 
 use std::{
     collections::hash_map::RandomState,
@@ -29,6 +30,7 @@ use self::{
     http::Server,
     live::{Live, Variant},
     subtitles::Texts,
+    tracks::Patch,
 };
 pub use self::{
     http::{Answer, Request, encode},
@@ -107,6 +109,8 @@ struct Shared {
     offer: Mutex<Offer>,
     live: Arc<Live>,
     texts: Texts,
+    /// Puts the chosen sound track first, if it is not and that is possible.
+    sound: Option<Patch>,
 }
 
 impl Share {
@@ -155,13 +159,15 @@ impl Share {
     /// Where the file itself is, below any of `urls`, and its type.
     pub fn file(&self) -> (String, &'static str) {
         let shared = self.server.current();
-        (shared.file_url(), shared.media.content_type())
+        (shared.file_url(false), shared.media.content_type())
     }
 
-    /// Where the HLS version is, below any of `urls`, with picture subtitles burnt in if there are any. `None` if the duration is not known.
+    /// Where the HLS version is, below any of `urls`, with subtitles burnt in if there are any. `None` if the duration is not known.
     pub fn stream(&self, quality: Option<u32>, burnt: Option<&Subtitle>) -> Option<String> {
         let shared = self.server.current();
-        shared.live.playlist()?;
+        if shared.live.segments() == 0 {
+            return None;
+        }
         let burnt = burnt.map(|subtitle| format!("+{}", subtitle.id())).unwrap_or_default();
         Some(format!("{}{}{burnt}/index.m3u8", shared.live_url(), quality_name(quality)))
     }
@@ -188,16 +194,21 @@ impl Share {
         let converted = media.converted_quality(quality.filter(|&quality| quality <= EASY));
         let converted = converted.or((media.scale(Some(EASY)) < 1.0).then_some(EASY));
         let texts: Vec<_> = offer.subtitles.iter().filter(|subtitle| subtitle.is_text()).collect();
-        // TVs play the first sound track, as browsers do.
-        let first_sound = media.audio_stream.is_none_or(|index| index <= 1);
+        // TVs play the first sound track, as browsers do. Another one has to come first for that.
+        let has_sound = shared.sound.is_some() || media.audio_stream.is_none_or(|index| index <= 1);
+        let folder = |burnt| {
+            let playlist = self.stream(converted, burnt)?;
+            Some(playlist.replace("index.m3u8", ""))
+        };
         Source {
             port: self.address.port(),
             title,
             duration: Some(media.duration).filter(|duration| *duration > 0.0),
             is_video: media.width > 0,
-            file: (untouched && burnt.is_none() && first_sound).then(|| (shared.file_url(), media.content_type())),
+            file: (untouched && burnt.is_none() && has_sound)
+                .then(|| (shared.file_url(shared.sound.is_some()), media.content_type())),
             plays_in_browsers: media.plays_in_browsers(),
-            stream: self.stream(converted, burnt).map(|playlist| playlist.replace("index.m3u8", "")),
+            stream: folder(burnt),
             subtitles: texts
                 .iter()
                 .enumerate()
@@ -205,6 +216,7 @@ impl Share {
                     path: format!("{}{}", shared.texts_url(), subtitle.id()),
                     title: subtitle.title.clone().or(subtitle.language.clone()).unwrap_or(format!("{}", index + 1)),
                     language: subtitle.language.clone(),
+                    burnt: folder(Some(subtitle)).filter(|_| media.width > 0),
                 })
                 .collect(),
             shown: shown.and_then(|shown| texts.iter().position(|text| *text == shown)),
@@ -246,7 +258,9 @@ impl Shared {
         let name = media.path.file_name().unwrap_or(OsStr::new("video")).to_string_lossy().into_owned();
         let live = Arc::new(Live::new(media.clone(), directory.clone()));
         let texts = Texts::new(media.path.clone(), directory);
-        Self { generation: RandomState::new().hash_one(0), name, media, offer: Mutex::new(offer), live, texts }
+        // A higher index means that there may be others before the selected one.
+        let sound = media.audio_stream.filter(|index| *index > 1).and_then(|index| Patch::new(&media.path, index));
+        Self { generation: RandomState::new().hash_one(0), name, media, offer: Mutex::new(offer), live, texts, sound }
     }
 
     fn stop(&self) {
@@ -269,7 +283,9 @@ impl Shared {
         let quality = [None].into_iter().chain(QUALITIES.map(Some)).find(|known| quality_name(*known) == quality)?;
         let burnt = match burnt {
             None => None,
-            Some(id) => Some(self.subtitle(id).filter(|subtitle| subtitle.is_picture() && self.media.width > 0)?),
+            Some(id) => Some(
+                self.subtitle(id).filter(|known| (known.is_picture() || known.is_text()) && self.media.width > 0)?,
+            ),
         };
         Some(Variant { quality, burnt })
     }
@@ -282,8 +298,10 @@ impl Shared {
         format!("/subtitles/{}/", self.generation)
     }
 
-    fn file_url(&self) -> String {
-        format!("/video/{}/{}", self.generation, http::encode(&self.name))
+    /// Of the file as it is, or with the chosen sound track first.
+    fn file_url(&self, sound_first: bool) -> String {
+        let folder = if sound_first { "sound/" } else { "" };
+        format!("/video/{}/{folder}{}", self.generation, http::encode(&self.name))
     }
 }
 
@@ -314,7 +332,7 @@ fn page(shared: &Shared) -> String {
     });
     let selected = offer.subtitle.and_then(|index| offer.subtitles.get(index)).filter(|subtitle| can_show(subtitle));
     let config = json!({
-        "file": plays_file.then(|| [shared.file_url(), format!("{}{codec}", media.content_type())]),
+        "file": plays_file.then(|| [shared.file_url(false), format!("{}{codec}", media.content_type())]),
         "live": has_live.then(|| shared.live_url()),
         "texts": shared.texts_url(),
         "qualities": media.qualities(false).into_iter().map(|it| [quality_name(it), media.size(it)]).collect::<Vec<_>>(),
