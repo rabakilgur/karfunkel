@@ -314,7 +314,8 @@ fn delete_leftovers() {
 /// Deletes the directory of a server. The lock stays if something else cannot be deleted yet, because without it the rest would never count as a leftover.
 fn delete(directory: &Path) {
     let others = fs::read_dir(directory).into_iter().flatten().flatten().filter(|entry| entry.file_name() != "lock");
-    if others.filter(|entry| fs::remove_dir_all(entry.path()).is_err()).count() == 0 {
+    let remove = |path: PathBuf| if path.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) };
+    if others.filter(|entry| remove(entry.path()).is_err()).count() == 0 {
         let _ = fs::remove_dir_all(directory);
     }
 }
@@ -540,9 +541,10 @@ mod tests {
         fs::write(leftover.join("lock"), "").unwrap();
         // A file that cannot be deleted yet, as while a virus scanner reads it, is left for the next start.
         fs::write(leftover.join("1").join("0.ts"), "").unwrap();
+        fs::write(leftover.join("2.vtt"), "").unwrap();
         let busy = OpenOptions::new().read(true).share_mode(0).open(leftover.join("1").join("0.ts")).unwrap();
         delete_leftovers();
-        assert!(leftover.join("lock").exists());
+        assert!(leftover.join("lock").exists() && !leftover.join("2.vtt").exists());
         drop(busy);
         let clip = env::temp_dir().join(format!("karfunkel-test-files-{}.mkv", std::process::id()));
         let mut command = crate::ffmpeg::command();
