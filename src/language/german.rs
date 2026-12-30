@@ -337,7 +337,6 @@ pub const TEXTS: &[(&str, &str)] = &[
     ("Shortcuts", "Tastenkürzel"),
     ("An input.conf in the configuration folder changes these keys and adds others.", "Eine input.conf im Konfigurationsordner ändert diese Tasten und ergänzt weitere."),
     ("Moving around", "Springen"),
-    ("Sound", "Ton"),
     ("Window", "Fenster"),
     ("Other commands", "Weitere Befehle"),
     ("Play or pause", "Wiedergeben oder anhalten"),
