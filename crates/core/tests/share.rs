@@ -781,7 +781,9 @@ fn pages_can_be_added() {
         })
     });
     let mut client = Client::new(&share);
-    assert_eq!(client.request("GET", "/remote?a", "").body, b"GET - ");
+    let answer = client.request("GET", "/remote?a", "");
+    assert_eq!(answer.body, b"GET - ");
+    assert_eq!(answer.headers["content-security-policy"], "frame-ancestors 'none'");
     client.send("POST", "/remote", "X-Karfunkel: 1\r\nContent-Length: 5\r\n");
     client.0.write_all(b"pause").unwrap();
     assert_eq!(client.receive_head().0, 200);

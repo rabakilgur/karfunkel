@@ -414,8 +414,8 @@ fn page(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {
 
 /// Leads to the qualities if the video has more than one.
 fn quality_row(media: &Media, cx: &Context<Menu>) -> Option<AnyElement> {
-    let current = media.quality(settings::get(cx).share_quality);
-    (media.qualities().len() > 1).then(|| {
+    let current = media.quality(settings::get(cx).share_quality, false);
+    (media.qualities(false).len() > 1).then(|| {
         link_row(
             icons::PICTURE,
             tr("Quality"),
@@ -430,8 +430,8 @@ fn quality_row(media: &Media, cx: &Context<Menu>) -> Option<AnyElement> {
 fn qualities(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {
     let page = Page::new(tr("Quality"));
     let Some(media) = media(menu.player.state(cx)) else { return page };
-    let current = media.quality(settings::get(cx).share_quality);
-    page.rows(media.qualities().into_iter().map(|quality| {
+    let current = media.quality(settings::get(cx).share_quality, false);
+    page.rows(media.qualities(false).into_iter().map(|quality| {
         let on_click = move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
             settings::update(cx, |settings| settings.share_quality = quality);
             sharing(cx).clone().update(cx, Sharing::player_changed);

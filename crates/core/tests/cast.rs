@@ -1,0 +1,426 @@
+//! Casts to TVs made up for these tests, all on 127.0.0.1.
+
+mod tv;
+
+use std::{
+    env, fs,
+    io::{Read, Write},
+    net::{Ipv4Addr, SocketAddrV4, TcpStream},
+    path::PathBuf,
+    sync::mpsc::{self, Receiver},
+    time::{Duration, Instant},
+};
+
+use karfunkel_core::{
+    cast::{Cast, Device, End, Network, Order, Phase, Report, Search, Status},
+    ffmpeg,
+    share::{Media, Offer, Share, Subtitle},
+};
+use tv::Tv;
+
+const LENGTH: f64 = 60.;
+
+/// A video that is deleted at the end of the test.
+struct Clip(PathBuf);
+
+impl Clip {
+    fn new(name: &str, codecs: &str) -> Self {
+        let folder = env::temp_dir().join(format!("karfunkel-cast-{}-{name}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let subtitles = folder.join("a.srt");
+        fs::write(&subtitles, "1\n00:00:01,000 --> 00:00:50,000\nHello\n").unwrap();
+        let mut command = ffmpeg::command();
+        command.args(["-v", "error", "-f", "lavfi", "-i"]).arg(format!("testsrc2=s=320x180:r=10:d={LENGTH}"));
+        command.args(["-f", "lavfi", "-i"]).arg(format!("sine=d={LENGTH}"));
+        command.args(["-pix_fmt", "yuv420p"]).args(codecs.split(' ')).arg(folder.join(name));
+        assert!(command.status().unwrap().success());
+        Self(folder.join(name))
+    }
+
+    fn share(&self, container: &str, video: &str, audio: &str) -> Share {
+        let media = Media {
+            path: self.0.clone(),
+            duration: LENGTH,
+            container: container.into(),
+            video_codec: Some(video.into()),
+            audio_codec: Some(audio.into()),
+            pixel_format: "yuv420p".into(),
+            audio_stream: Some(1),
+            width: 320,
+            height: 180,
+            ..Media::default()
+        };
+        let text = |language: &str, stream| Subtitle {
+            file: Some(self.0.with_file_name("a.srt")),
+            stream,
+            codec: "subrip".into(),
+            language: Some(language.into()),
+            ..Subtitle::default()
+        };
+        let offer = Offer { subtitles: vec![text("de", 0), text("en", 0)], subtitle: Some(1), ..Offer::default() };
+        Share::start_at(media, offer, SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap()
+    }
+}
+
+impl Drop for Clip {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(self.0.parent().unwrap());
+    }
+}
+
+const H264: &str = "-c:v libx264 -preset ultrafast -c:a aac -movflags +faststart";
+const MPEG4: &str = "-c:v mpeg4 -c:a mp3";
+
+/// A connection to a TV that was found.
+struct Room {
+    cast: Cast,
+    reports: Receiver<Report>,
+    tv: Tv,
+}
+
+fn find(chromecast: Option<&Tv>, dlna: Option<&Tv>) -> (Network, Vec<Device>) {
+    let (mdns, ssdp) = tv::announce(chromecast, dlna, (0, 0));
+    let network = Network::Local { mdns, ssdp };
+    let (sender, found) = mpsc::channel();
+    let _search = Search::start(network, move |devices| drop(sender.send(devices)));
+    let devices = found.recv_timeout(Duration::from_secs(10)).expect("the TV is found");
+    (network, devices)
+}
+
+impl Room {
+    fn new(tv: Tv, is_chromecast: bool) -> Self {
+        let (network, devices) = if is_chromecast { find(Some(&tv), None) } else { find(None, Some(&tv)) };
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].is_chromecast(), is_chromecast);
+        assert_eq!(devices[0].name, if is_chromecast { "Living room" } else { "Bedroom & TV" });
+        let (sender, reports) = mpsc::channel();
+        let cast = Cast::start(network, devices[0].clone(), None, move |report| drop(sender.send(report))).unwrap();
+        let first = reports.recv_timeout(Duration::from_secs(10)).unwrap();
+        let Report::Connected(status) = first else { panic!("{first:?}") };
+        assert_eq!((status.volume, status.muted), (Some(40.), Some(false)));
+        Self { cast, reports, tv }
+    }
+
+    /// Waits for a report that is as wanted.
+    fn wait(&self, what: &str, wanted: impl Fn(&Report) -> bool) -> Report {
+        let end = Instant::now() + Duration::from_secs(25);
+        let mut last = None;
+        while Instant::now() < end {
+            if let Ok(report) = self.reports.recv_timeout(Duration::from_millis(100)) {
+                if wanted(&report) {
+                    return report;
+                }
+                last = Some(report);
+            }
+        }
+        panic!("{what}: {last:?}, {:#?}", self.tv.screen());
+    }
+
+    fn wait_for(&self, number: u64, phase: Phase, time: f64) -> Status {
+        let close = |status: &Status| (status.time_at(Instant::now()) - time).abs() < 5.;
+        let report = self.wait(&format!("{phase:?} at {time}"), |report| {
+            matches!(report, Report::Status(n, status) if *n == number && status.phase == phase && close(status))
+        });
+        let Report::Status(_, status) = report else { unreachable!() };
+        status
+    }
+
+    fn end(&self) -> End {
+        let Report::Ended(end) = self.wait("the end", |report| matches!(report, Report::Ended(_))) else {
+            unreachable!()
+        };
+        end
+    }
+}
+
+/// Everything the window can do, for either kind of TV.
+fn plays_and_obeys(room: &Room, start: f64) {
+    room.wait_for(1, Phase::Playing, start);
+    room.cast.order(Order::Pause);
+    room.wait_for(1, Phase::Paused, start);
+    room.cast.order(Order::Play);
+    room.wait_for(1, Phase::Playing, start);
+    room.cast.order(Order::Seek(45.));
+    room.wait_for(1, Phase::Playing, 45.);
+    room.cast.order(Order::Volume(70.));
+    room.cast.order(Order::Mute(true));
+    room.tv.wait("volume", |screen| screen.volume == 70. && screen.muted);
+    room.tv.screen().set_volume(20.);
+    room.wait("the TV's own volume", |report| {
+        matches!(report, Report::Status(1, status) if status.volume == Some(20.) && status.muted == Some(true))
+    });
+    room.tv.screen().remote("PAUSED");
+    room.wait(
+        "the TV's own pause",
+        |report| matches!(report, Report::Status(1, status) if status.phase == Phase::Paused),
+    );
+}
+
+#[test]
+fn a_chromecast_plays_a_file_as_it_is() {
+    let clip = Clip::new("a.mp4", H264);
+    let share = clip.share("mov,mp4,m4a,3gp,3g2,mj2", "h264", "aac");
+    let room = Room::new(tv::chromecast(), true);
+    room.cast.load(1, share.source("Film".into(), None), 20., true);
+    plays_and_obeys(&room, 20.);
+    let screen = room.tv.screen().clone();
+    assert!(screen.url.as_ref().unwrap().contains("/video/"), "{screen:#?}");
+    assert_eq!((screen.subtitles.len(), screen.shown), (2, Some(1)));
+    // Other subtitles do not interrupt it.
+    let mut source = share.source("Film".into(), None);
+    for shown in [Some(0), None] {
+        source.shown = shown;
+        room.cast.load(1, source.clone(), 45., true);
+        room.tv.wait("subtitles", |screen| screen.shown == shown);
+    }
+    assert_eq!(room.tv.screen().has("LOAD"), 1);
+    let tv = room.tv.clone();
+    drop(room);
+    tv.wait("the goodbye", |screen| screen.has("STOP receiver-0") == 1);
+}
+
+#[test]
+fn a_chromecast_gets_what_it_cannot_play_converted() {
+    let clip = Clip::new("a.mkv", MPEG4);
+    let share = clip.share("mkv", "mpeg4", "mp3");
+    let room = Room::new(tv::chromecast(), true);
+    room.cast.load(1, share.source("Film".into(), None), 30., false);
+    room.wait_for(1, Phase::Paused, 30.);
+    let url = room.tv.screen().url.clone().unwrap();
+    assert!(url.contains("/live/") && url.ends_with("/original/index.m3u8"), "{url}");
+    assert_eq!(room.tv.screen().has(".ts"), 1, "it starts right there");
+}
+
+#[test]
+fn what_a_chromecast_refuses_is_converted() {
+    let clip = Clip::new("b.mp4", H264);
+    let share = clip.share("mov,mp4,m4a,3gp,3g2,mj2", "h264", "aac");
+    let tv = tv::chromecast();
+    tv.screen().refuses = "video/mp4".into();
+    let room = Room::new(tv, true);
+    room.cast.load(1, share.source("Film".into(), None), 10., true);
+    room.wait_for(1, Phase::Playing, 10.);
+    assert!(room.tv.screen().url.as_ref().unwrap().ends_with("index.m3u8"));
+    room.tv.screen().refuses = "".into();
+    room.cast.load(2, share.source("Another".into(), None), 0., true);
+    assert!(matches!(room.end(), End::Failed(reason) if reason.contains("can't play")));
+}
+
+#[test]
+fn a_chromecast_says_how_it_ends() {
+    let clip = Clip::new("c.mp4", H264);
+    let share = clip.share("mov,mp4,m4a,3gp,3g2,mj2", "h264", "aac");
+    let room = Room::new(tv::chromecast(), true);
+    room.cast.load(1, share.source("Film".into(), None), 58., true);
+    room.wait_for(1, Phase::Finished, 60.);
+    // Then the next one comes, and somebody ends that with the TV's remote.
+    room.cast.load(2, share.source("Next".into(), None), 5., true);
+    room.wait_for(2, Phase::Playing, 5.);
+    room.tv.screen().remote("IDLE");
+    assert_eq!(room.end(), End::Stopped);
+
+    let room = Room::new(tv::chromecast(), true);
+    room.cast.load(1, share.source("Film".into(), None), 5., true);
+    room.wait_for(1, Phase::Playing, 5.);
+    room.tv.unplug();
+    assert_eq!(room.end(), End::Gone);
+}
+
+#[test]
+fn a_dlna_tv_plays_a_file_as_it_is() {
+    let clip = Clip::new("d.mp4", H264);
+    let share = clip.share("mov,mp4,m4a,3gp,3g2,mj2", "h264", "aac");
+    let room = Room::new(tv::dlna("video/mp4 video/mpeg"), false);
+    room.cast.load(1, share.source("Film & \"more\" <1>".into(), None), 20., true);
+    plays_and_obeys(&room, 20.);
+    let screen = room.tv.screen().clone();
+    assert!(screen.url.as_ref().unwrap().contains("/video/"), "{screen:#?}");
+    assert!(screen.subtitles.len() == 1 && screen.has("fetch 200 /subtitles/") == 1, "{screen:#?}");
+    let tv = room.tv.clone();
+    drop(room);
+    tv.wait("the goodbye", |screen| screen.log.last().is_some_and(|line| line == "Stop"));
+}
+
+#[test]
+fn a_dlna_tv_gets_one_long_stream() {
+    let clip = Clip::new("e.mkv", MPEG4);
+    let share = clip.share("mkv", "mpeg4", "mp3");
+    // It does not know the file's own type.
+    let room = Room::new(tv::dlna("video/mp4 video/mpeg"), false);
+    room.cast.load(1, share.source("Film".into(), None), 20., true);
+    plays_and_obeys(&room, 20.);
+    let screen = room.tv.screen().clone();
+    assert_eq!(screen.has("type video/mpeg"), 2, "a jump starts another stream: {screen:#?}");
+    assert!(screen.url.as_ref().unwrap().ends_with("/from-23.ts"), "{screen:#?}");
+}
+
+#[test]
+fn a_fussy_dlna_tv_starts_where_it_should() {
+    let clip = Clip::new("h.mp4", H264);
+    let share = clip.share("mov,mp4,m4a,3gp,3g2,mj2", "h264", "aac");
+    let tv = tv::dlna("video/mp4 video/mpeg");
+    tv.screen().fussy = true;
+    let room = Room::new(tv, false);
+    let start = |number: u64, time: f64, phase: Phase| {
+        let report = room.wait("the start", |report| match report {
+            Report::Status(n, status) => *n == number && !matches!(status.phase, Phase::Loading | Phase::Buffering),
+            Report::Ended(_) => true,
+            _ => false,
+        });
+        let Report::Status(_, status) = report else { panic!("{report:?}, {:#?}", room.tv.screen()) };
+        assert_eq!(status.phase, phase, "{:#?}", room.tv.screen());
+        assert!((status.time_at(Instant::now()) - time).abs() < 4., "{} instead of {time}", status.time);
+    };
+    room.cast.load(1, share.source("Film".into(), None), 20., false);
+    start(1, 20., Phase::Paused);
+    // What the user wants while it loads counts, not what they wanted before.
+    room.cast.load(2, share.source("Film".into(), None), 10., false);
+    room.cast.order(Order::Volume(66.));
+    std::thread::sleep(Duration::from_millis(500));
+    room.cast.order(Order::Seek(40.));
+    room.cast.order(Order::Play);
+    start(2, 40., Phase::Playing);
+    assert_eq!(room.tv.screen().volume, 66.);
+}
+
+#[test]
+fn a_dlna_tv_goes_on_with_the_converted_version_as_before() {
+    let clip = Clip::new("i.mkv", MPEG4);
+    let share = clip.share("mkv", "mpeg4", "mp3");
+    let tv = tv::dlna("video/x-mkv video/mpeg");
+    (tv.screen().refuses, tv.screen().fussy) = ("x-mkv".into(), true);
+    let room = Room::new(tv, false);
+    room.cast.load(1, share.source("Film".into(), None), 30., false);
+    let report = room.wait(
+        "the start",
+        |report| matches!(report, Report::Status(_, status) if matches!(status.phase, Phase::Playing | Phase::Paused)),
+    );
+    let Report::Status(_, status) = report else { unreachable!() };
+    assert_eq!(status.phase, Phase::Paused);
+    assert!((status.time - 30.).abs() < 4., "{status:?}");
+    // Also to the very end.
+    room.cast.order(Order::Seek(LENGTH + 0.3));
+    room.tv.wait("the end", |screen| screen.has("type video/mpeg") == 2);
+    room.wait_for(1, Phase::Paused, LENGTH);
+}
+
+#[test]
+fn a_jump_in_a_converted_file_does_not_undo_an_order_right_before_it() {
+    let clip = Clip::new("k.mkv", MPEG4);
+    let share = clip.share("mkv", "mpeg4", "mp3");
+    let room = Room::new(tv::dlna("video/mpeg"), false);
+    let settled = |time: f64| {
+        let report = room.wait("the jump", |report| {
+            matches!(report, Report::Status(_, status) if matches!(status.phase, Phase::Playing | Phase::Paused) && (status.time - time).abs() < 4.)
+        });
+        let Report::Status(_, status) = report else { unreachable!() };
+        status.phase
+    };
+    room.cast.load(1, share.source("Film".into(), None), 5., true);
+    assert_eq!(settled(5.), Phase::Playing);
+    room.cast.order(Order::Pause);
+    room.cast.order(Order::Seek(40.));
+    assert_eq!(settled(40.), Phase::Paused);
+    room.cast.order(Order::Play);
+    room.cast.order(Order::Seek(20.));
+    assert_eq!(settled(20.), Phase::Playing);
+}
+
+#[test]
+fn a_chromecast_can_start_its_player_without_saying_so() {
+    let clip = Clip::new("l.mp4", H264);
+    let share = clip.share("mov,mp4,m4a,3gp,3g2,mj2", "h264", "aac");
+    let tv = tv::chromecast();
+    tv.screen().vague = true;
+    let room = Room::new(tv, true);
+    room.cast.load(1, share.source("Film".into(), None), 20., true);
+    room.wait_for(1, Phase::Playing, 20.);
+}
+
+#[test]
+fn tvs_get_large_files_as_they_are() {
+    let clip = Clip::new("j.mkv", MPEG4);
+    let media = Media {
+        path: clip.0.clone(),
+        duration: LENGTH,
+        container: "mkv".into(),
+        video_codec: Some("hevc".into()),
+        width: 3840,
+        height: 2160,
+        ..Media::default()
+    };
+    let share = Share::start_at(media, Offer::default(), SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let source = |quality| share.source("Film".into(), quality);
+    assert!(source(None).file.is_some() && source(None).stream.unwrap().ends_with("/1080/"), "{:?}", source(None));
+    assert!(source(Some(1080)).file.is_none() && source(Some(1080)).stream.unwrap().ends_with("/1080/"));
+}
+
+#[test]
+fn a_dlna_tv_says_how_it_ends() {
+    let clip = Clip::new("f.mkv", MPEG4);
+    let share = clip.share("mkv", "mpeg4", "mp3");
+    let tv = tv::dlna("video/x-matroska video/mpeg");
+    // It says that it knows the type, but does not play it.
+    tv.screen().refuses = "matroska".into();
+    let room = Room::new(tv, false);
+    room.cast.load(1, share.source("Film".into(), None), 5., true);
+    room.wait_for(1, Phase::Playing, 5.);
+    let screen = room.tv.screen().clone();
+    assert_eq!((screen.has("type video/x-matroska"), screen.has("type video/mpeg")), (1, 1));
+    room.tv.unplug();
+    assert_eq!(room.end(), End::Gone);
+
+    let room = Room::new(tv::dlna("video/mpeg"), false);
+    room.cast.load(1, share.source("Film".into(), None), 55., true);
+    room.wait_for(1, Phase::Playing, 55.);
+    room.tv.screen().length = 3.;
+    room.wait_for(1, Phase::Finished, 57.);
+}
+
+#[test]
+fn nobody_answers_on_a_dead_address() {
+    let tv = tv::chromecast();
+    let (network, devices) = find(Some(&tv), None);
+    tv.unplug();
+    std::thread::sleep(Duration::from_millis(300));
+    let (sender, reports) = mpsc::channel();
+    let _cast = Cast::start(network, devices[0].clone(), None, move |report| drop(sender.send(report))).unwrap();
+    let report = reports.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(matches!(&report, Report::Ended(End::Failed(reason)) if reason.contains("TV")), "{report:?}");
+}
+
+/// The head of an answer, in lower case.
+fn head(share: &Share, method: &str, path: &str) -> String {
+    let url = share.urls().remove(0);
+    let mut stream = TcpStream::connect(url.trim_start_matches("http://").trim_end_matches('/')).unwrap();
+    write!(stream, "{method} {path} HTTP/1.1\r\nHost: localhost\r\nAccept: text/html\r\ngetcontentFeatures.dlna.org: 1\r\ngetCaptionInfo.sec: 1\r\nConnection: close\r\n\r\n").unwrap();
+    let mut answer = Vec::new();
+    let _ = stream.take(2000).read_to_end(&mut answer);
+    String::from_utf8_lossy(&answer).split("\r\n\r\n").next().unwrap().to_lowercase()
+}
+
+#[test]
+fn only_what_tvs_need_is_open_to_websites() {
+    let clip = Clip::new("g.mp4", H264);
+    let share = clip.share("mov,mp4,m4a,3gp,3g2,mj2", "h264", "aac");
+    share.set_pages(|request| panic!("{} {}", request.method, request.path));
+    let source = share.source("Film".into(), None);
+    let (file, stream) = (source.file.unwrap().0, source.stream.unwrap());
+    for path in [&*file, &format!("{stream}index.m3u8"), &format!("{}.vtt", source.subtitles[0].path)] {
+        let answer = head(&share, "OPTIONS", path);
+        assert!(answer.starts_with("http/1.1 200") && answer.contains("access-control-allow-headers"), "{answer}");
+    }
+    for path in ["/", "/remote", "/remote/order"] {
+        let answer = head(&share, "OPTIONS", path);
+        assert!(answer.starts_with("http/1.1 404") && !answer.contains("access-control"), "{answer}");
+    }
+    let answer = head(&share, "HEAD", &file);
+    assert!(answer.contains("contentfeatures.dlna.org: dlna.org_op=01"), "{answer}");
+    assert!(answer.contains("captioninfo.sec: http://localhost/subtitles/"), "{answer}");
+
+    assert!(head(&share, "GET", "/").starts_with("http/1.1 200"));
+    share.show_page(false);
+    share.set_pages(|_| None);
+    assert!(head(&share, "GET", "/").starts_with("http/1.1 404"));
+    assert!(head(&share, "HEAD", &file).starts_with("http/1.1 200"));
+}

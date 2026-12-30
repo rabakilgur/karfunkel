@@ -23,20 +23,30 @@ use std::{
 use anyhow::{Context, Result, anyhow};
 use serde_json::json;
 
+use crate::cast::{Source, Text};
+
 use self::{
     http::Server,
     live::{Live, Variant},
     subtitles::Texts,
 };
 pub use self::{
-    http::{Answer, Request},
+    http::{Answer, Request, encode},
     subtitles::Subtitle,
 };
 
 /// The qualities to choose from besides the best one, as heights of a 16:9 picture.
 pub const QUALITIES: [u32; 4] = [1080, 720, 480, 360];
 
+/// Tells DLNA devices that a file is streamed, and that the connection may stand still while it is paused.
+pub const DLNA_FLAGS: &str = "DLNA.ORG_FLAGS=01700000000000000000000000000000";
+
 const DIRECTORY_PREFIX: &str = "karfunkel-share-";
+
+/// Whether sharing and casting have to stay on this computer. Debug builds do when they are started with `KARFUNKEL_SHARE_LOCAL`, which also never makes the Windows firewall ask.
+pub fn is_local() -> bool {
+    cfg!(debug_assertions) && env::var_os("KARFUNKEL_SHARE_LOCAL").is_some()
+}
 
 /// The file being shared, as mpv describes it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -155,6 +165,45 @@ impl Share {
         format!("{}{}.vtt", self.server.current().texts_url(), subtitle.id())
     }
 
+    /// Whether the page for browsers is there. Without it, only those who are told the other addresses get anything.
+    pub fn show_page(&self, shown: bool) {
+        self.server.show_page(shown);
+    }
+
+    /// What a TV needs to play the file from this server. `quality` is one of the file's, or `None` for the best one.
+    pub fn source(&self, title: String, quality: Option<u32>) -> Source {
+        let shared = self.server.current();
+        let (media, offer) = (&shared.media, shared.offer().clone());
+        let shown = offer.subtitle.and_then(|index| offer.subtitles.get(index));
+        let burnt = shown.filter(|subtitle| subtitle.is_picture() && media.width > 0);
+        // Unlike browsers, a TV may play a large file as it is, and decides that itself.
+        let untouched = media.quality(quality, true).is_none();
+        let texts: Vec<_> = offer.subtitles.iter().filter(|subtitle| subtitle.is_text()).collect();
+        // TVs play the first sound track, as browsers do.
+        let first_sound = media.audio_stream.is_none_or(|index| index <= 1);
+        Source {
+            port: self.address.port(),
+            title,
+            duration: Some(media.duration).filter(|duration| *duration > 0.0),
+            is_video: media.width > 0,
+            file: (untouched && burnt.is_none() && first_sound).then(|| (shared.file_url(), media.content_type())),
+            plays_in_browsers: media.plays_in_browsers(),
+            stream: self
+                .stream(media.quality(quality, false), burnt)
+                .map(|playlist| playlist.replace("index.m3u8", "")),
+            subtitles: texts
+                .iter()
+                .enumerate()
+                .map(|(index, subtitle)| Text {
+                    path: format!("{}{}", shared.texts_url(), subtitle.id()),
+                    title: subtitle.title.clone().or(subtitle.language.clone()).unwrap_or(format!("{}", index + 1)),
+                    language: subtitle.language.clone(),
+                })
+                .collect(),
+            shown: shown.and_then(|shown| texts.iter().position(|text| *text == shown)),
+        }
+    }
+
     /// Answers requests for addresses that the server itself does not know, also those that send something. `None` means that there is no such page. The handler runs on the thread of the connection.
     ///
     /// Only requests under one of this computer's names or addresses arrive, but any website can send them. Whatever changes something should insist on a header of its own, because websites cannot add one.
@@ -261,8 +310,8 @@ fn page(shared: &Shared) -> String {
         "file": plays_file.then(|| [shared.file_url(), format!("{}{codec}", media.content_type())]),
         "live": has_live.then(|| shared.live_url()),
         "texts": shared.texts_url(),
-        "qualities": media.qualities().into_iter().map(quality_name).collect::<Vec<_>>(),
-        "quality": quality_name(media.quality(offer.quality)),
+        "qualities": media.qualities(false).into_iter().map(quality_name).collect::<Vec<_>>(),
+        "quality": quality_name(media.quality(offer.quality, false)),
         "subtitles": subtitles.collect::<Vec<_>>(),
         "subtitle": selected.map(Subtitle::id),
     });
@@ -276,6 +325,11 @@ fn page(shared: &Shared) -> String {
 
 fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// The number of the segment that has this time in it, and when that starts. The converted version from there on is `from-<number>.ts` in the folder of its playlist.
+pub fn segment_at(time: f64) -> (u32, f64) {
+    Live::segment_at(time)
 }
 
 /// This computer's addresses on local networks, the one with the default route first.
@@ -333,20 +387,20 @@ fn unique_number() -> u64 {
 
 impl Media {
     /// The qualities there are for this video, the best one first. `None` stands for the file as it is, or for a conversion in the video's own size.
-    pub fn qualities(&self) -> Vec<Option<u32>> {
+    pub fn qualities(&self, for_tv: bool) -> Vec<Option<u32>> {
         // The live conversion needs to know where it ends.
         if !(self.duration.is_finite() && self.duration > 0.0) {
             return vec![None];
         }
         let lower = QUALITIES.into_iter().filter(|&quality| self.is_larger_than(quality)).map(Some);
         // The conversion ends at 1080p, so a larger video that needs it is not there in its own size.
-        let has_original = self.plays_in_browsers() || !self.is_larger_than(QUALITIES[0]);
+        let has_original = for_tv || self.plays_in_browsers() || !self.is_larger_than(QUALITIES[0]);
         has_original.then_some(None).into_iter().chain(lower).collect()
     }
 
     /// The quality that viewers get if they are to start with `wanted`.
-    pub fn quality(&self, wanted: Option<u32>) -> Option<u32> {
-        let qualities = self.qualities();
+    pub fn quality(&self, wanted: Option<u32>, for_tv: bool) -> Option<u32> {
+        let qualities = self.qualities(for_tv);
         if qualities.contains(&wanted) { wanted } else { qualities[0] }
     }
 
@@ -418,6 +472,10 @@ impl Media {
                     "audio/webm"
                 }
             }
+            // Browsers play none of these, but TVs do.
+            "mkv" | "matroska,webm" if has_video => "video/x-matroska",
+            "mpegts" if has_video => "video/mpeg",
+            "avi" if has_video => "video/x-msvideo",
             container if container.contains("mp4") => {
                 if has_video {
                     "video/mp4"
@@ -513,10 +571,10 @@ mod tests {
             (0, 0, &[]),
         ] {
             let expected = expected.iter().copied().map(Some);
-            let original = video(width, height, "h264").qualities();
+            let original = video(width, height, "h264").qualities(false);
             assert!(original.into_iter().eq([None].into_iter().chain(expected.clone())), "{width}x{height}");
             // Converted, a 4K video becomes smaller.
-            let converted = video(width, height, "hevc").qualities();
+            let converted = video(width, height, "hevc").qualities(false);
             let own_size = (width.max(height) <= 1920).then_some(None);
             assert!(converted.into_iter().eq(own_size.into_iter().chain(expected)), "{width}x{height}");
         }

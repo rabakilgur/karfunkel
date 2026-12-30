@@ -361,9 +361,36 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// WebVTT as SRT, which is all that many TVs know.
+pub fn to_srt(vtt: &str) -> String {
+    // `01:02.500` as `00:01:02,500`.
+    let time = |time: &str| {
+        let hours = if time.matches(':').count() == 1 { "00:" } else { "" };
+        format!("{hours}{}", time.replace('.', ","))
+    };
+    let vtt = vtt.replace("\r\n", "\n");
+    let cues = vtt.split("\n\n").filter_map(|block| {
+        let (start, rest) = block.split_once(" --> ")?;
+        let (end, text) = rest.split_once('\n')?;
+        // Settings for the place may follow the time.
+        let (start, end) = (start.lines().last()?, end.split(' ').next()?);
+        Some(format!("{} --> {}\r\n{}\r\n\r\n", time(start), time(end), text.trim_end().replace('\n', "\r\n")))
+    });
+    cues.enumerate().map(|(index, cue)| format!("{}\r\n{cue}", index + 1)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn webvtt_becomes_srt() {
+        let vtt = "WEBVTT\n\n00:01.000 --> 00:20.500 line:0\nHello\nä\n\nname\n01:00:21.000 --> 01:01:50.000\nBye\n\n";
+        let srt =
+            "1\r\n00:00:01,000 --> 00:00:20,500\r\nHello\r\nä\r\n\r\n2\r\n01:00:21,000 --> 01:01:50,000\r\nBye\r\n\r\n";
+        assert_eq!(to_srt(vtt), srt);
+        assert_eq!(to_srt("WEBVTT\n"), "");
+    }
 
     #[test]
     fn cues_become_valid() {

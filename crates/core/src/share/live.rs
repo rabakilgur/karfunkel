@@ -144,6 +144,16 @@ impl Live {
         }
     }
 
+    /// The number of the segment that has this time in it, and when that starts.
+    pub fn segment_at(time: f64) -> (u32, f64) {
+        let index = (time.max(0.0) * 1000.0 / SEGMENT as f64) as u32;
+        (index, seconds(start(index)))
+    }
+
+    pub fn segments(&self) -> u32 {
+        self.segments
+    }
+
     /// The list of all segments, or `None` if the duration is not known.
     pub fn playlist(&self) -> Option<String> {
         let last = self.segments.checked_sub(1)?;

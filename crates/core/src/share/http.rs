@@ -14,7 +14,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{Shared, page, subtitles::Reader};
+use super::{
+    DLNA_FLAGS, Shared,
+    live::Variant,
+    page,
+    subtitles::{Reader, to_srt},
+};
 
 const MAX_CONNECTIONS: usize = 64;
 const MAX_HEADER: usize = 16 * 1024;
@@ -33,12 +38,14 @@ pub struct Server {
     current: Mutex<Arc<Shared>>,
     pages: Mutex<Option<Arc<Pages>>>,
     connections: Mutex<HashMap<u64, TcpStream>>,
+    /// Without the page for browsers.
+    hidden: AtomicBool,
     stopped: AtomicBool,
 }
 
 /// What a browser wants.
 pub struct Request {
-    /// `GET`, `HEAD` or `POST`.
+    /// `GET`, `HEAD` or `POST`. The server answers `OPTIONS` itself.
     pub method: String,
     /// Decoded, without what follows a question mark.
     pub path: String,
@@ -85,6 +92,7 @@ impl Server {
             current: Mutex::new(Arc::new(shared)),
             pages: Mutex::default(),
             connections: Mutex::default(),
+            hidden: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
         }
     }
@@ -95,6 +103,10 @@ impl Server {
 
     pub fn set_pages(&self, pages: Arc<Pages>) {
         *lock(&self.pages) = Some(pages);
+    }
+
+    pub fn show_page(&self, shown: bool) {
+        self.hidden.store(!shown, Ordering::Relaxed);
     }
 
     /// Shares something else and ends everything that still belongs to the previous file.
@@ -158,7 +170,8 @@ impl Server {
             let Some(request) = read_request(stream, &mut buffer)? else { break };
             let shared = self.current();
             let pages = lock(&self.pages).clone();
-            answer(&shared, pages.as_deref(), stream, &request)?;
+            let hidden = request.path == "/" && self.hidden.load(Ordering::Relaxed);
+            answer(&shared, hidden, pages.as_deref(), stream, &request)?;
             if !request.keep_alive() {
                 break;
             }
@@ -229,7 +242,7 @@ fn parse_request(head: &str) -> Option<Request> {
     let mut lines = head.split("\r\n");
     let mut words = lines.next()?.split(' ');
     let (method, target, version) = (words.next()?, words.next()?, words.next()?);
-    if !["GET", "HEAD", "POST"].contains(&method) {
+    if !["GET", "HEAD", "POST", "OPTIONS"].contains(&method) {
         return None;
     }
     let path = decode(target.split('?').next()?)?;
@@ -240,16 +253,37 @@ fn parse_request(head: &str) -> Option<Request> {
     Some(Request { method, path, headers, body: Vec::new(), is_foreign, is_http_1_1 })
 }
 
-fn answer(shared: &Shared, pages: Option<&Pages>, stream: &TcpStream, request: &Request) -> io::Result<()> {
+fn answer(
+    shared: &Shared,
+    hidden: bool,
+    pages: Option<&Pages>,
+    stream: &TcpStream,
+    request: &Request,
+) -> io::Result<()> {
     let text = |status, kind, body: &str| send(stream, request, status, kind, "", body.len() as u64, body.as_bytes());
     if request.is_foreign {
         return text("403 Forbidden", "text/plain", "Use the address that Karfunkel shows.");
     }
-    if request.method != "POST" && answer_viewer(shared, stream, request)? {
+    if request.method == "OPTIONS" {
+        // The players of TVs are websites, whose browser asks first whether they may read this. Everything else has to stay closed to websites.
+        let is_open = ["/video/", "/live/", "/subtitles/"].iter().any(|folder| request.path.starts_with(folder));
+        if !is_open {
+            return text("404 Not Found", "text/plain", "Not found");
+        }
+        let headers = format!(
+            "{FOR_ALL}Access-Control-Allow-Methods: GET, HEAD\r\nAccess-Control-Allow-Headers: Accept-Encoding, Content-Type, Range\r\n"
+        );
+        return send(stream, request, "200 OK", "text/plain", &headers, 0, io::empty());
+    }
+    if request.method != "POST" && !hidden && answer_viewer(shared, stream, request)? {
         return Ok(());
     }
     match pages.and_then(|pages| pages(request)) {
-        Some(Answer { status, kind, body }) => send(stream, request, status, kind, "", body.len() as u64, &body[..]),
+        Some(Answer { status, kind, body }) => {
+            // Another website could show such a page invisibly, and let its visitors press the buttons.
+            let headers = "Content-Security-Policy: frame-ancestors 'none'\r\n";
+            send(stream, request, status, kind, headers, body.len() as u64, &body[..])
+        }
         None => text("404 Not Found", "text/plain", "Not found"),
     }
 }
@@ -273,7 +307,22 @@ fn answer_viewer(shared: &Shared, stream: &TcpStream, request: &Request) -> io::
     if path == format!("/video/{}/{}", shared.generation, shared.name)
         && let Ok(file) = File::open(&shared.media.path)
     {
-        return send_file(stream, request, shared.media.content_type(), file).map(|()| true);
+        let headers = dlna_headers(shared, request, true);
+        return send_file(stream, request, shared.media.content_type(), &headers, file).map(|()| true);
+    }
+    if let Some(id) = path.strip_prefix(&shared.texts_url()).and_then(|name| name.strip_suffix(".srt"))
+        && let Some(subtitle) = shared.subtitle(id).filter(|subtitle| subtitle.is_text())
+        && let Ok(mut reader) = shared.texts.read(&subtitle, &shared.offer().subtitles.clone())
+    {
+        // Devices that want this format read it once and to the end.
+        let mut cues = String::new();
+        while let Some(more) = reader.next()? {
+            if more.is_empty() && has_left(stream) {
+                return Err(ErrorKind::ConnectionAborted.into());
+            }
+            cues.push_str(&more);
+        }
+        return text("text/srt; charset=utf-8", FOR_ALL, &to_srt(&cues));
     }
     if let Some(id) = path.strip_prefix(&shared.texts_url()).and_then(|name| name.strip_suffix(".vtt"))
         && let Some(subtitle) = shared.subtitle(id).filter(|subtitle| subtitle.is_text())
@@ -298,7 +347,13 @@ fn answer_viewer(shared: &Shared, stream: &TcpStream, request: &Request) -> io::
         if let Some(index) = name.strip_suffix(".ts").and_then(|index| index.parse().ok())
             && let Some(file) = shared.live.segment(&variant, index, || has_left(stream))
         {
-            return send_file(stream, request, "video/mp2t", file).map(|()| true);
+            return send_file(stream, request, "video/mp2t", "", file).map(|()| true);
+        }
+        if let Some(first) = name.strip_prefix("from-").and_then(|name| name.strip_suffix(".ts")?.parse::<u32>().ok())
+            && let Some(last) = shared.live.segments().checked_sub(1)
+        {
+            // The file can be a little longer than its segments.
+            return send_endless(shared, stream, request, &variant, first.min(last)).map(|()| true);
         }
     }
     Ok(false)
@@ -330,9 +385,55 @@ fn send_text(mut stream: &TcpStream, request: &Request, mut reader: Reader) -> i
     if is_chunked { stream.write_all(b"0\r\n\r\n") } else { Ok(()) }
 }
 
-fn send_file(stream: &TcpStream, request: &Request, kind: &str, mut file: File) -> io::Result<()> {
+/// What DLNA devices want to read before they play something. Others don't ask for it.
+fn dlna_headers(shared: &Shared, request: &Request, seekable: bool) -> String {
+    let mut headers = String::new();
+    if request.header("getcontentfeatures.dlna.org").is_some() || request.header("transfermode.dlna.org").is_some() {
+        let abilities = if seekable { "DLNA.ORG_OP=01;DLNA.ORG_CI=0" } else { "DLNA.ORG_OP=00;DLNA.ORG_CI=1" };
+        headers = format!("transferMode.dlna.org: Streaming\r\ncontentFeatures.dlna.org: {abilities};{DLNA_FLAGS}\r\n");
+    }
+    // Samsung's way of finding subtitles.
+    if request.header("getcaptioninfo.sec").is_some()
+        && let Some(host) = request.header("host")
+    {
+        let offer = shared.offer();
+        let shown = offer.subtitle.and_then(|index| offer.subtitles.get(index)).filter(|subtitle| subtitle.is_text());
+        if let Some(subtitle) = shown {
+            headers.push_str(&format!("CaptionInfo.sec: http://{host}{}{}.srt\r\n", shared.texts_url(), subtitle.id()));
+        }
+    }
+    headers
+}
+
+/// Sends the converted version from a segment on as if it were one file, for devices that don't know playlists.
+fn send_endless(
+    shared: &Shared,
+    mut stream: &TcpStream,
+    request: &Request,
+    variant: &Variant,
+    first: u32,
+) -> io::Result<()> {
+    let headers = dlna_headers(shared, request, false);
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: video/mpeg\r\n{headers}{FOR_ALL}Accept-Ranges: none\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(head.as_bytes())?;
+    if request.is_head() {
+        return Ok(());
+    }
+    // A paused device takes nothing for as long as the pause lasts, and does not ask again. One that is gone does not answer Windows either.
+    stream.set_write_timeout(None)?;
+    for index in first..shared.live.segments() {
+        let Some(mut file) = shared.live.segment(variant, index, || has_left(stream)) else { break };
+        io::copy(&mut file, &mut stream)?;
+    }
+    // Only the end of the connection says that this was all.
+    Err(ErrorKind::ConnectionAborted.into())
+}
+
+fn send_file(stream: &TcpStream, request: &Request, kind: &str, headers: &str, mut file: File) -> io::Result<()> {
     let size = file.metadata()?.len();
-    let common = format!("Accept-Ranges: bytes\r\n{FOR_ALL}");
+    let common = format!("Accept-Ranges: bytes\r\n{FOR_ALL}{headers}");
     match request.range().map_or(Range::Everything, |range| parse_range(range, size)) {
         Range::Everything => send(stream, request, "200 OK", kind, &common, size, file),
         Range::Part(first, last) => {
