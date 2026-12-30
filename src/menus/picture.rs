@@ -16,7 +16,8 @@ use crate::{
     player::state::TrackKind,
     settings,
     widgets::{
-        Slider, action_row, choice_row, hint_choice_row, icon_slider_row, link_row, note_row, slider_row, toggle_row,
+        Slider, action_row, choice_row, hint_choice_row, icon_slider_row, link_row, marked_link_row, note_row,
+        separator, slider_row, toggle_row,
     },
 };
 
@@ -95,7 +96,8 @@ pub fn picture(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page 
     let deinterlace = choices::label(DEINTERLACE, &state.text("deinterlace"));
     let tone_mapping = choices::label(TONE_MAPPING, &state.text("tone-mapping"));
     let aspect = aspect(state.number("video-aspect-override"));
-    let upscaling = settings::get(cx).upscaling;
+    let settings = settings::get(cx);
+    let (upscaling, crops) = (settings.upscaling, settings.crop_bars);
     let upscaler = match upscaling.upscaler {
         Upscaler::Off if upscaling != Default::default() => tr("On"),
         upscaler => tr(upscaler.label().0),
@@ -121,10 +123,11 @@ pub fn picture(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page 
         if changed { tr("Changed") } else { tr("Original") },
         cx.listener(|menu, _, _, cx| menu.push(colors, cx)),
     ))
-    .row(link_row(
+    .row(marked_link_row(
         icons::ASPECT,
         tr("Aspect ratio"),
         tr("The shape of the picture. Change it if people look stretched or squashed."),
+        if settings.lock_ratio { icons::LOCK } else { "" },
         aspect,
         cx.listener(|menu, _, _, cx| menu.push(aspects, cx)),
     ))
@@ -155,6 +158,14 @@ pub fn picture(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page 
         tr("Enlarges the picture until there are no black bars. This cuts off a little at the edges."),
         fills,
         cx.listener(move |menu, _, _, _| menu.player.set("panscan", if fills { 0. } else { 1. })),
+        cx,
+    ))
+    .row(toggle_row(
+        icons::CROP,
+        tr("Crop black bars"),
+        tr("Cuts off black bars that are part of the video, so that films fill a wide screen or window. It looks at the whole video first, which takes a moment, and never cuts what a scene uses."),
+        crops,
+        cx.listener(move |_, _, _, cx| settings::update(cx, |settings| settings.crop_bars = !crops)),
         cx,
     ))
     .row(toggle_row(
@@ -217,10 +228,21 @@ fn aspect(ratio: f64) -> Text {
 
 fn aspects(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {
     let current = aspect(menu.player.state(cx).number("video-aspect-override"));
-    Page::new(tr("Aspect ratio")).rows(ASPECTS.map(|(label, value, _)| {
-        let on_click = cx.listener(move |menu: &mut Menu, _, _, _| menu.player.set("video-aspect-override", value));
-        choice_row(label, "", label == current, on_click)
-    }))
+    let locked = settings::get(cx).lock_ratio;
+    Page::new(tr("Aspect ratio"))
+        .rows(ASPECTS.map(|(label, value, _)| {
+            let on_click = cx.listener(move |menu: &mut Menu, _, _, _| menu.player.set("video-aspect-override", value));
+            choice_row(label, "", label == current, on_click)
+        }))
+        .row(separator())
+        .row(toggle_row(
+            icons::LOCK,
+            tr("Lock window to it"),
+            tr("The window keeps the shape of the video when you resize it, so there are never black bars around it. Not while it is maximized, snapped or in fullscreen."),
+            locked,
+            cx.listener(move |_, _, _, cx| settings::update(cx, |settings| settings.lock_ratio = !locked)),
+            cx,
+        ))
 }
 
 fn upscaling(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {

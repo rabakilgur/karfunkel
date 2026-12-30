@@ -1,5 +1,6 @@
 //! Everything Karfunkel does that needs no UI.
 
+pub mod bars;
 pub mod ffmpeg;
 pub mod interpolation;
 pub mod intros;

@@ -14,9 +14,9 @@ use windows::Win32::{
         Input::KeyboardAndMouse::ReleaseCapture,
         Shell::{DefSubclassProc, SetWindowSubclass},
         WindowsAndMessaging::{
-            HTCAPTION, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, PostMessageW, SC_MOVE, SHOW_WINDOW_CMD,
-            SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetCursor, SetWindowPos, ShowWindowAsync,
-            WM_SYSCOMMAND,
+            GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, HTCAPTION, HWND_NOTOPMOST,
+            HWND_TOPMOST, IsIconic, PostMessageW, SC_MOVE, SHOW_WINDOW_CMD, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
+            SWP_NOMOVE, SWP_NOSIZE, SetCursor, SetWindowPos, ShowWindowAsync, WM_SYSCOMMAND, WS_EX_TOPMOST,
         },
     },
 };
@@ -41,6 +41,23 @@ pub fn pin(window: HWND, pinned: bool) {
     let flags = SWP_ASYNCWINDOWPOS | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
     // SAFETY: the window belongs to this thread.
     log(unsafe { SetWindowPos(window, Some(after), 0, 0, 0, 0, flags) });
+}
+
+/// Puts the window behind the one in use, as letting go of the pin leaves it above all others that are not pinned.
+pub fn step_back(window: HWND) {
+    // SAFETY: the window belongs to this thread. Others may be gone at any time, and Windows then refuses.
+    unsafe {
+        let used = GetForegroundWindow();
+        let mut class = [0; 16];
+        let length = GetClassNameW(used, &mut class) as usize;
+        // Nothing may go behind the desktop, and what is behind a pinned window gets pinned itself.
+        let desktop = ["Progman", "WorkerW"].contains(&&*String::from_utf16_lossy(&class[..length]));
+        let pinned = GetWindowLongPtrW(used, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+        if used.is_invalid() || used == window || desktop || pinned {
+            return;
+        }
+        log(SetWindowPos(window, Some(used), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE));
+    }
 }
 
 /// Maximizes, minimizes, restores or hides the window.

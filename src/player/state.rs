@@ -34,10 +34,17 @@ pub const OBSERVED: &[&str] = &[
     "video-params/pixelformat",
     "video-params/hw-pixelformat",
     "video-params/gamma",
+    "container-fps",
+    // The shape of what is on screen after cropping, but before turning.
+    "video-out-params/aspect",
+    "video-out-params/rotate",
+    "video-out-params/crop-w",
+    "video-out-params/crop-h",
     "input-bindings",
     "input-ar-delay",
     "input-ar-rate",
     "playlist-count",
+    "playlist-pos",
     "fullscreen",
     "ontop",
     "window-maximized",
@@ -94,6 +101,8 @@ pub const OBSERVED: &[&str] = &[
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct State {
+    /// Counts the files since the start.
+    pub file_number: u64,
     /// Nothing is open.
     pub idle: bool,
     /// The current file has shown its first frame or played its first sound.
@@ -183,6 +192,7 @@ pub struct Track {
 impl Default for State {
     fn default() -> Self {
         Self {
+            file_number: 0,
             idle: true,
             started: false,
             path: None,
@@ -253,6 +263,7 @@ impl State {
 
     /// Forgets the last file when the next one starts.
     pub fn start_file(&mut self) {
+        self.file_number += 1;
         self.started = false;
         self.time = 0.;
         self.in_intro = false;
@@ -373,9 +384,16 @@ impl State {
         !self.idle && !self.paused && !self.ended
     }
 
-    /// Whether there is a video rather than sound with a cover.
+    /// Whether there is a video, rather than only sound with or without a cover.
     pub fn moves(&self) -> bool {
-        self.track(TrackKind::Video).is_some_and(|track| !track.still)
+        !self.idle && self.track(TrackKind::Video).is_some_and(|track| !track.still)
+    }
+
+    /// The width of what is on screen divided by its height, or `None` without a video.
+    pub fn shape(&self) -> Option<f64> {
+        let aspect = self.number("video-out-params/aspect");
+        let upright = self.number("video-out-params/rotate") % 180. == 0.;
+        (self.moves() && aspect > 0.).then_some(if upright { aspect } else { 1. / aspect })
     }
 
     /// Whether the user waits for the network. mpv may need minutes to give up on an address that does not answer.
@@ -728,6 +746,21 @@ mod tests {
         state.apply("demuxer-via-network", true.into());
         assert_eq!(state.file(), None);
         assert_eq!(applied("path", r"C:\a.mp4").file(), None, "idle");
+    }
+
+    #[test]
+    fn a_turned_video_is_as_wide_as_it_was_high() {
+        let track = map(&[("type", "video".into()), ("id", 1_i64.into()), ("selected", true.into())]);
+        let mut state = applied("track-list", Node::Array(vec![track]));
+        state.idle = false;
+        assert_eq!(state.shape(), None, "not known yet");
+        state.apply("video-out-params/aspect", Node::Double(2.));
+        for (degrees, shape) in [(0, 2.), (90, 0.5), (180, 2.), (270, 0.5)] {
+            state.apply("video-out-params/rotate", Node::Int(degrees));
+            assert_eq!(state.shape(), Some(shape), "{degrees}");
+        }
+        state.tracks[0].still = true;
+        assert_eq!(state.shape(), None, "a cover");
     }
 
     #[test]

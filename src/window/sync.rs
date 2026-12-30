@@ -3,7 +3,7 @@
 use gpui::{App, Context, Pixels, Window, WindowBounds};
 use windows::Win32::UI::WindowsAndMessaging::{SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE};
 
-use super::{PlayerWindow, native, strip::HEIGHT};
+use super::{PlayerWindow, native, rate, strip::HEIGHT};
 use crate::{
     menus::{share, transcode},
     player::state::State,
@@ -15,15 +15,14 @@ use crate::{
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Wanted {
     fullscreen: bool,
-    pinned: bool,
     maximized: bool,
     minimized: bool,
 }
 
 impl Wanted {
     fn of(state: &State) -> Self {
-        let State { fullscreen, pinned, maximized, minimized, .. } = *state;
-        Self { fullscreen, pinned, maximized, minimized }
+        let State { fullscreen, maximized, minimized, .. } = *state;
+        Self { fullscreen, maximized, minimized }
     }
 }
 
@@ -31,7 +30,8 @@ impl PlayerWindow {
     /// mpv is told about the display, as it has no window of its own to look at.
     pub(super) fn send_refresh_rate(&self, window: &Window, cx: &App) {
         if let Some(interval) = window.refresh_interval(cx) {
-            self.player.set("display-fps-override", 1. / interval.as_secs_f64());
+            let rate = (1. / interval.as_secs_f64()).round();
+            self.player.set("display-fps-override", rate::exact(rate as u32));
         }
     }
 
@@ -72,6 +72,7 @@ impl PlayerWindow {
             self.player.set("d3d11-composition-size", format!("{}x{}", size.0, size.1));
             self.update_layer(|layer| layer.resize(size.0 as f32, size.1 as f32));
         }
+        self.follow_ratio(cx);
         cx.notify();
     }
 
@@ -111,9 +112,6 @@ impl PlayerWindow {
         let wanted = Wanted::of(state);
         let before = std::mem::replace(&mut self.wanted, wanted);
         self.follow_fullscreen(window);
-        if wanted.pinned != before.pinned {
-            native::pin(self.handle, wanted.pinned);
-        }
         if wanted.maximized != before.maximized && wanted.maximized != self.maximized {
             self.maximized = wanted.maximized;
             native::show(self.handle, if wanted.maximized { SW_MAXIMIZE } else { SW_RESTORE });
@@ -136,11 +134,36 @@ impl PlayerWindow {
 
         self.stay_awake(cx);
         self.follow_intro(cx);
+        self.follow_settings(cx);
         if playing != self.playing {
             self.playing = playing;
             // Appears when paused, and starts the countdown when playing.
             self.show_controls(theme::HIDE_AFTER, window, cx);
         }
+    }
+
+    /// Whether something plays, without the moments that only step to the next frame.
+    pub(super) fn plays(&self, cx: &App) -> bool {
+        let state = self.player.state(cx);
+        !state.idle && !state.ended && self.pulse.read(cx).playing()
+    }
+
+    /// Brings everything up to date that depends on both mpv and the settings.
+    pub(super) fn follow_settings(&mut self, cx: &mut Context<Self>) {
+        let state = self.player.state(cx);
+        // mpv's `ontop` stays what the user has chosen.
+        let on_top = state.pinned && (self.plays(cx) || !settings::get(cx).pin_while_playing);
+        if on_top != self.on_top {
+            self.on_top = on_top;
+            native::pin(self.handle, on_top);
+            if state.pinned && !on_top {
+                native::step_back(self.handle);
+            }
+        }
+        self.follow_taskbar(cx);
+        self.follow_bars(cx);
+        self.follow_ratio(cx);
+        self.follow_rate(cx);
     }
 
     /// Keeps the computer awake while it plays, converts or shares something.
