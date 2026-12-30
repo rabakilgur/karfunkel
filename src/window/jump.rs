@@ -35,7 +35,7 @@ impl Jump {
             return;
         }
         // Pressed again, the icon grows anew without disappearing first.
-        let progress = self.progress().filter(|_| forwards == self.forwards);
+        let progress = self.progress().filter(|progress| *progress < 1. && forwards == self.forwards);
         let opacity = progress.map_or(0., |progress| ((1. - progress) / (1. - FADES)).min(1.));
         // It goes on from where it is, so that every jump of a quick series gives it another push.
         let turn = Some((Instant::now(), 1. + progress.map_or(0., |_| self.turns_left())));
