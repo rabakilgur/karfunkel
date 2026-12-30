@@ -20,6 +20,7 @@ use karfunkel_core::{
     upscaling::{Upscaler, Upscaling},
 };
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::{language::Language, player::Player};
 
@@ -363,7 +364,6 @@ fn read(file: &Path) -> Settings {
 }
 
 /// Replaces the file in one step, so that a crash or a full disk never leaves half of it.
-// shortcut: with two windows open, the one that saves last wins; merge the file once that bothers somebody.
 pub fn write(file: &Path, settings: &impl Serialize) -> anyhow::Result<()> {
     if let Some(directory) = file.parent() {
         fs::create_dir_all(directory)?;
@@ -380,14 +380,42 @@ pub fn write(file: &Path, settings: &impl Serialize) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Writes what arrives once nothing newer has come for a while, and at the end.
-fn keep_writing(file: &Path, changes: &mpsc::Receiver<Settings>) {
+/// Writes what has changed since `before` into the file as it is now. Windows are programs of their own, and none undoes what another has saved.
+fn save(file: &Path, before: &Settings, after: &Settings) -> anyhow::Result<()> {
+    let fields = |settings| serde_json::from_value::<Map<_, _>>(serde_json::to_value(settings)?);
+    let (before, after) = (fields(before)?, fields(after)?);
+    let mut now = match fs::read(file) {
+        Ok(text) => serde_json::from_slice(&text).unwrap_or_else(|_| after.clone()),
+        Err(error) if error.kind() == ErrorKind::NotFound => after.clone(),
+        Err(error) => return Err(error.into()),
+    };
+    merge(&mut now, &before, &after);
+    write(file, &now)
+}
+
+fn merge(now: &mut Map<String, Value>, before: &Map<String, Value>, after: &Map<String, Value>) {
+    for name in before.keys().chain(after.keys()).filter(|name| before.get(*name) != after.get(*name)) {
+        match (now.get_mut(name), before.get(name), after.get(name)) {
+            // Each mpv property is a choice of its own.
+            (Some(Value::Object(now)), Some(Value::Object(before)), Some(Value::Object(after))) if name == "mpv" => {
+                merge(now, before, after);
+            }
+            (.., Some(value)) => drop(now.insert(name.clone(), value.clone())),
+            (.., None) => drop(now.remove(name)),
+        }
+    }
+}
+
+/// Writes what arrives once nothing newer has come for a while, and at the end. `saved` is what this window knows of the file.
+fn keep_writing(file: &Path, mut saved: Settings, changes: &mpsc::Receiver<Settings>) {
     while let Ok(mut settings) = changes.recv() {
         while let Ok(newer) = changes.recv_timeout(SAVE_AFTER) {
             settings = newer;
         }
-        if let Err(error) = write(file, &settings) {
-            log::error!("the settings could not be saved: {error:#}");
+        match save(file, &saved, &settings) {
+            Ok(()) => saved = settings,
+            // What is missing in the file goes there with the next change.
+            Err(error) => log::error!("the settings could not be saved: {error:#}"),
         }
     }
 }
@@ -395,6 +423,8 @@ fn keep_writing(file: &Path, changes: &mpsc::Receiver<Settings>) {
 /// Public so that views can follow its changes.
 pub struct Store {
     settings: Settings,
+    /// As they were at the start.
+    loaded: Settings,
     defaults: Defaults,
     /// The properties changed in the app since the start.
     touched: HashSet<String>,
@@ -411,7 +441,8 @@ impl Store {
         }
         let (changes, _) = self.writer.get_or_insert_with(|| {
             let (sender, receiver) = mpsc::channel();
-            let write = move || keep_writing(&file(), &receiver);
+            let loaded = self.loaded.clone();
+            let write = move || keep_writing(&file(), loaded, &receiver);
             (sender, thread::Builder::new().name("settings".into()).spawn(write).expect("Windows can start a thread"))
         });
         let _ = changes.send(self.settings.clone());
@@ -419,7 +450,13 @@ impl Store {
 }
 
 pub fn init(settings: Settings, cx: &mut App) {
-    cx.set_global(Store { settings, defaults: Defaults::new(), touched: HashSet::new(), writer: None });
+    cx.set_global(Store {
+        loaded: settings.clone(),
+        settings,
+        defaults: Defaults::new(),
+        touched: HashSet::new(),
+        writer: None,
+    });
     cx.on_app_quit(|cx| {
         if let Some((changes, thread)) = cx.global_mut::<Store>().writer.take() {
             // The thread writes what is left and ends.
@@ -557,6 +594,31 @@ mod tests {
         write(&file, &Settings::default()).unwrap();
         assert_eq!(read(&file), Settings::default(), "an existing file is replaced");
         assert_eq!(fs::read_dir(file.parent().unwrap()).unwrap().count(), 1, "no temporary file stays");
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn windows_keep_each_others_changes() {
+        let directory = directory("windows");
+        let file = directory.join("settings.json");
+        let start = changed();
+        save(&file, &Settings::default(), &start).unwrap();
+        assert_eq!(read(&file), start, "a missing file gets everything");
+
+        // One window changes this, and another one, which has not noticed, that.
+        let mut one = start.clone();
+        one.remember_videos = false;
+        one.record("volume", Node::Double(80.), &Node::Double(100.));
+        one.record("mute", false.into(), &false.into());
+        save(&file, &start, &one).unwrap();
+        let mut other = start.clone();
+        other.port = 9000;
+        other.record("alang", vec!["en"].into(), &Node::Array(vec![]));
+        save(&file, &start, &other).unwrap();
+
+        one.port = 9000;
+        one.record("alang", vec!["en"].into(), &Node::Array(vec![]));
+        assert_eq!(read(&file), one);
         fs::remove_dir_all(directory).unwrap();
     }
 

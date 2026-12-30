@@ -14,13 +14,14 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::settings;
+
 /// How many are remembered: more than there is room for, as some may be gone.
 const MOST: usize = 30;
 /// How far before its last position a video goes on, in seconds, so that nothing is missed.
 const BACK: f64 = 5.;
 
 /// Whether videos are remembered. mpv's thread has to know, so this is not part of the app's state.
-// shortcut: other open windows go on remembering until they close, just as they keep all settings; read the file again once windows share them.
 static ON: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -80,7 +81,8 @@ pub fn switch(on: bool) {
 
 /// Puts a video first, in place of its older entry.
 pub fn add(video: Video) {
-    if ON.load(Ordering::Relaxed) {
+    // Another window may have switched it off meanwhile.
+    if ON.load(Ordering::Relaxed) && settings::load().show_recent {
         report(change(&folder(), |videos| {
             videos.retain(|other| other.path != video.path);
             videos.insert(0, video);
