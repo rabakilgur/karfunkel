@@ -1,3 +1,5 @@
+# The same files everywhere: Git for Windows, also on GitHub, would turn the line ends of what is built into the program into CRLF.
+* text=auto eol=lf
 # Third-party shaders and licence texts stay byte-identical to upstream.
 assets/shaders/** -text
 # Not counted as our code on GitHub.
