@@ -205,6 +205,10 @@ impl Live {
     pub fn stop(&self) {
         let mut state = self.lock();
         state.stopped = true;
+        // All at once, because each one takes a moment to end.
+        for process in state.chunks.iter_mut().filter_map(|chunk| chunk.process.as_mut()) {
+            let _ = process.kill();
+        }
         state.chunks.clear();
         self.changed.notify_all();
     }
