@@ -69,6 +69,14 @@ thumbfast's method in one process: a second, hidden libmpv instance with cheap d
 
 An episode of 24 minutes takes about half a second. The numbers are kept in `%LOCALAPPDATA%\Karfunkel\intros` for the last 500 files, so that going through a season reads each file once. mpv's thread tells the interface when the intro starts and ends, as nothing else follows the position while the controls are hidden.
 
+## Recent videos
+
+`src/recent.rs` keeps the list in `%LOCALAPPDATA%\Karfunkel\recent`. mpv's thread adds a video when it closes. Every window is a program of its own, so each change locks the file and reads it anew.
+
+- The start screen reads the list at once, so that it has its final shape from the first frame. Whether the files are still there, one thread per drive finds out, as a sleeping or missing network drive may take minutes to answer.
+- The pictures are made by ffmpeg when the start screen shows, not when a video closes: that way closing stays instant and a shutdown loses nothing. The name of a picture contains the position, so an outdated one is never shown.
+- Continuing sets mpv's `start` in its `on_load` hook. As an option of `loadfile` it would get lost when mpv puts the rest of the folder into the playlist.
+
 ## Sharing
 
 Only the current file is reachable, over plain HTTP and without a password. Files that browsers in general can play are served as they are, with range requests. Everything else gets a complete HLS playlist at once, and ffmpeg produces the requested segments in chunks of about a minute. Seeking therefore works right away, and a viewer who leaves costs no more than the current chunk.

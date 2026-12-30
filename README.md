@@ -9,6 +9,8 @@ A small video player for Windows 11, built on [mpv](https://mpv.io). It plays wh
 - Plays practically every video and audio format
 - Controls that get out of the way, with thumbnails and chapter marks on the seek bar
 - Precise seeking: pull up while you drag along the seek bar to open a strip of frames, which moves in small steps. Playing, Esc or the X closes it, and the last two go back to where you were
+- Your last videos on the start screen, which go on where you stopped
+- A playlist to reorder, add to and remove from: Menu > Playlist
 - Subtitle, audio and picture settings without editing config files
 - A button to skip the intro of an episode, found by comparing its sound with other episodes in the folder
 - "What did they say?": one key jumps back a few seconds and shows subtitles for just that part
@@ -39,7 +41,11 @@ Settings > About shows when there is a newer version and installs it. Karfunkel 
 
 ## Keyboard shortcuts
 
-Settings > Shortcuts lists all keys, including those of your own `input.conf`. h is ours, the others are mpv's defaults. To move h to another key, bind that one to `script-message what-did-they-say`. These are the most useful ones:
+Settings > Shortcuts lists all keys, including those of your own `input.conf`. h is ours, the others are mpv's defaults. To move h to another key, bind that one to `script-message what-did-they-say`.
+
+Tab moves between the buttons, and the Menu key or Shift+F10 opens the menu. On the start screen, Delete removes a video from the list. In the playlist, the arrow keys choose an entry, Enter plays it, Alt+Up and Alt+Down move it, and Delete removes it.
+
+These are the most useful keys:
 
 | Key | Action |
 | --- | --- |
