@@ -8,7 +8,7 @@ Karfunkel is licensed under GPL-3.0-or-later, see [LICENSE](LICENSE). It is buil
 
 [This project's workflow](https://github.com/rabakilgur/karfunkel/blob/main/.github/workflows/runtime.yml) builds them from unmodified sources, except for the filter below, one [later fix](https://github.com/FFmpeg/FFmpeg/commit/8538c65284488a4d6fb16e1a2f1624269b98e7bc) in FFmpeg and the patches of FFmpeg-Builds. The usual downloads are not used because they contain libdvdcss, which decrypts copy-protected DVDs, and in mpv's case libzvbi, parts of which are under GPL version 2 only and must not be combined with the rest.
 
-The source code of both files and of every library in them is in [third-party-sources.tar](https://github.com/rabakilgur/karfunkel/releases/download/runtime-1/third-party-sources.tar) (1.0 GB). It has two lists that name the origin and exact revision of each part, and the scripts and patches used for building. Only the runtime libraries of the compilers are left out: GCC's come under the GCC Runtime Library Exception, Rust's under MIT or Apache-2.0.
+The source code of both files and of every library in them is in [third-party-sources.tar](https://github.com/rabakilgur/karfunkel/releases/download/runtime-2/third-party-sources.tar) (1.0 GB). It has two lists that name the origin and exact revision of each part, and the scripts and patches used for building. Only the runtime libraries of the compilers are left out: GCC's come under the GCC Runtime Library Exception, Rust's under MIT or Apache-2.0.
 
 The licence texts of all these libraries are in `licenses/library-licenses.txt` of the download, which is [assets/library-licenses.txt](https://github.com/rabakilgur/karfunkel/blob/main/assets/library-licenses.txt) in the repository.
 

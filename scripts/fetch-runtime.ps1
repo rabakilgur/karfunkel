@@ -5,8 +5,8 @@ $runtime = Join-Path (Split-Path $PSScriptRoot) 'runtime'
 $files = 'libmpv-2.dll', 'rife.dll', 'rife-4.25.lite-exits.gguf', 'ffmpeg.exe'
 
 # They come from build-runtime.sh and build-rife.ps1, and fetch-sources.sh collects the source of exactly these builds, so change them together.
-$url = 'https://github.com/rabakilgur/karfunkel/releases/download/runtime-1/libmpv-and-ffmpeg.zip'
-$sha256 = 'dc22bf3fad290cedc65456d937b1edd5a9ff610d02c4933b7dab5e41e09283bc'
+$url = 'https://github.com/rabakilgur/karfunkel/releases/download/runtime-2/libmpv-and-ffmpeg.zip'
+$sha256 = '9654dc3e4eaa70673e268a175ded188d1a0870a1565abb234505ac9976bb1ea3'
 
 New-Item -ItemType Directory -Force $runtime | Out-Null
 if ($files | Where-Object { -not (Test-Path (Join-Path $runtime $_)) }) {
