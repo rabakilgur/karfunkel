@@ -9,7 +9,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 
 use super::{
-    Clip, Form, Order, Phase, Receiver, Source, Status, Text,
+    Address, Clip, Device, Form, Order, Phase, Receiver, Source, Status, Text,
     network::{Network, PATIENCE, Url},
 };
 use crate::share;
@@ -46,15 +46,52 @@ pub struct Services {
     formats: Option<Service>,
 }
 
-/// Asks a device for its name and its services.
-pub(super) fn describe(network: Network, url: &Url) -> Result<(String, Services)> {
+/// Asks a device for its name, its services and what it plays.
+pub(super) fn describe(network: Network, url: &Url) -> Result<Device> {
     let reply = network.request("GET", url, "", "", PATIENCE)?;
     ensure!(reply.status == 200, "status {}", reply.status);
-    read_description(&reply.body, url).context("it plays nothing")
+    let (name, services) = read_description(&reply.body, url).context("it plays nothing")?;
+    let formats = services.formats(network);
+    let is_speaker = !formats.is_empty() && !formats.iter().any(|kind| kind == "*" || kind.starts_with("video/"));
+    Ok(Device { name, is_speaker, address: Address::Dlna(services) })
+}
+
+impl Services {
+    /// The types the device plays, such as `video/mp4`. Empty if it does not say.
+    fn formats(&self, network: Network) -> Vec<String> {
+        let Some(service) = &self.formats else { return Vec::new() };
+        let answer = ask(network, service, "GetProtocolInfo", "").unwrap_or_default();
+        read_formats(&element(&answer, "Sink").map(unescape).unwrap_or_default())
+    }
+}
+
+/// From a list as in `http-get:*:video/mp4:DLNA.ORG_PN=…`. Other protocols do not matter: Sonos speakers take anything through their own.
+fn read_formats(sink: &str) -> Vec<String> {
+    let formats = sink.split(',').map(|format| format.trim().split(':').collect::<Vec<_>>());
+    let types = formats.filter(|parts| parts[0].eq_ignore_ascii_case("http-get"));
+    types.filter_map(|parts| parts.get(2).map(|kind| kind.to_ascii_lowercase())).collect()
+}
+
+fn ask(network: Network, (kind, url): &Service, action: &str, arguments: &str) -> Result<String> {
+    let body = format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
+         <s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">\
+         <s:Body><u:{action} xmlns:u=\"{kind}\">{arguments}</u:{action}></s:Body></s:Envelope>"
+    );
+    let headers = format!("Content-Type: text/xml; charset=\"utf-8\"\r\nSOAPAction: \"{kind}#{action}\"\r\n");
+    let patience = if action.starts_with("Get") { PATIENCE } else { ORDER_PATIENCE };
+    let reply = network.request("POST", url, &headers, &body, patience)?;
+    if reply.status != 200 {
+        let part = |name| element(&reply.body, name).map(unescape).unwrap_or_default();
+        anyhow::bail!(Refused(format!("{action}: {} {}", part("errorCode"), part("errorDescription"))));
+    }
+    Ok(reply.body)
 }
 
 fn read_description(xml: &str, url: &Url) -> Option<(String, Services)> {
-    let services = elements(xml, "service");
+    // A device can be several in one, each with its own services.
+    let player = elements(xml, "serviceList").find(|services| services.contains(":AVTransport:"))?;
+    let services = elements(player, "service");
     // Older devices say here what their addresses are relative to.
     let url = &element(xml, "URLBase").and_then(|base| url.join(base.trim())).unwrap_or_else(|| url.clone());
     let find = |kind: &str, link: &str| {
@@ -117,7 +154,7 @@ impl Renderer {
             network,
             local: *local.ip(),
             services: services.clone(),
-            formats: Vec::new(),
+            formats: services.formats(network),
             loudest: 100.,
             status: Status::new(),
             current: None,
@@ -134,13 +171,6 @@ impl Renderer {
             polls: 0,
             failures: 0,
         };
-        if let Some(formats) = &services.formats {
-            let answer = device.ask(formats, "GetProtocolInfo", "").unwrap_or_default();
-            let sink = element(&answer, "Sink").map(unescape).unwrap_or_default();
-            // As in `http-get:*:video/mp4:DLNA.ORG_PN=…`.
-            let types = sink.split(',').filter_map(|format| format.split(':').nth(2)).map(str::to_ascii_lowercase);
-            device.formats = types.collect();
-        }
         if let Some(url) = &services.volume_limits
             && let Ok(reply) = network.request("GET", url, "", "", PATIENCE)
         {
@@ -153,20 +183,8 @@ impl Renderer {
     }
 
     /// Has a service do something. `arguments` are XML.
-    fn ask(&self, (kind, url): &Service, action: &str, arguments: &str) -> Result<String> {
-        let body = format!(
-            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
-             <s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">\
-             <s:Body><u:{action} xmlns:u=\"{kind}\">{arguments}</u:{action}></s:Body></s:Envelope>"
-        );
-        let headers = format!("Content-Type: text/xml; charset=\"utf-8\"\r\nSOAPAction: \"{kind}#{action}\"\r\n");
-        let patience = if action.starts_with("Get") { PATIENCE } else { ORDER_PATIENCE };
-        let reply = self.network.request("POST", url, &headers, &body, patience)?;
-        if reply.status != 200 {
-            let part = |name| element(&reply.body, name).map(unescape).unwrap_or_default();
-            anyhow::bail!(Refused(format!("{action}: {} {}", part("errorCode"), part("errorDescription"))));
-        }
-        Ok(reply.body)
+    fn ask(&self, service: &Service, action: &str, arguments: &str) -> Result<String> {
+        ask(self.network, service, action, arguments)
     }
 
     fn transport(&mut self, action: &str, arguments: &str) -> Result<String> {
@@ -571,7 +589,26 @@ mod tests {
         assert_eq!(services.volume_limits.unwrap().path, "/rc.xml");
         assert_eq!(services.formats, None);
         assert!(read_description(&xml.replace("AVTransport", "Other"), &url).is_none());
+        // Sonos speakers are a server as well, which comes first and plays nothing.
+        let manager = |path| {
+            format!(
+                "<service><serviceType>urn:schemas-upnp-org:service:ConnectionManager:1</serviceType><controlURL>{path}</controlURL></service>"
+            )
+        };
+        let both = xml.replacen(
+            "<serviceList>",
+            &format!("<serviceList>{}</serviceList><serviceList>{}", manager("/server"), manager("/player")),
+            1,
+        );
+        assert_eq!(read_description(&both, &url).unwrap().1.formats.unwrap().1.path, "/player");
         assert!(read_description("<service", &url).is_none());
+    }
+
+    #[test]
+    fn only_formats_that_come_by_http_count() {
+        let sink = "http-get:*:audio/FLAC:*, http-get:*:video/mp4:DLNA.ORG_PN=X,x-rincon:*:*:*,rtsp-rtp-udp:*:video/mpeg:*,http-get,";
+        assert_eq!(read_formats(sink), ["audio/flac", "video/mp4"]);
+        assert!(read_formats("").is_empty());
     }
 
     #[test]

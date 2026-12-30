@@ -5,7 +5,7 @@ mod tv;
 use std::{
     env, fs,
     io::{Read, Write},
-    net::{Ipv4Addr, SocketAddrV4, TcpStream},
+    net::{Ipv4Addr, SocketAddrV4, TcpStream, UdpSocket},
     path::PathBuf,
     sync::mpsc::{self, Receiver},
     time::{Duration, Instant},
@@ -80,7 +80,7 @@ struct Room {
 
 fn find(chromecast: Option<&Tv>, dlna: Option<&Tv>) -> (Network, Vec<Device>) {
     let (mdns, ssdp) = tv::announce(chromecast, dlna, (0, 0));
-    let network = Network::Local { mdns, ssdp };
+    let network = Network::Local { mdns, ssdp, announced: 0 };
     let (sender, found) = mpsc::channel();
     let _search = Search::start(network, move |devices| drop(sender.send(devices)));
     let devices = found.recv_timeout(Duration::from_secs(10)).expect("the TV is found");
@@ -375,6 +375,31 @@ fn a_dlna_tv_says_how_it_ends() {
     room.wait_for(1, Phase::Playing, 55.);
     room.tv.screen().length = 3.;
     room.wait_for(1, Phase::Finished, 57.);
+}
+
+#[test]
+fn a_tv_that_only_announces_itself_is_found() {
+    let (tv, speaker) = (tv::dlna("video/mp4"), tv::dlna("audio/mpeg audio/flac"));
+    let (mdns, ssdp) = tv::announce(None, None, (0, 0));
+    let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let announced = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
+    let (sender, found) = mpsc::channel();
+    let network = Network::Local { mdns, ssdp, announced };
+    let _search = Search::start(network, move |devices| drop(sender.send(devices)));
+    let end = Instant::now() + Duration::from_secs(10);
+    let mut devices = Vec::new();
+    while devices.len() < 2 {
+        assert!(Instant::now() < end, "{devices:?}");
+        for port in [&tv, &speaker].map(|tv| tv.address.port()) {
+            let text = format!(
+                "NOTIFY * HTTP/1.1\r\nLocation: http://127.0.0.1:{port}/description.xml\r\nNTS: ssdp:alive\r\nNT: urn:schemas-upnp-org:device:MediaRenderer:1\r\n\r\n"
+            );
+            socket.send_to(text.as_bytes(), (Ipv4Addr::LOCALHOST, announced)).unwrap();
+        }
+        devices = found.recv_timeout(Duration::from_millis(200)).unwrap_or(devices);
+    }
+    // One of them has no screen.
+    assert_eq!(devices.iter().filter(|device| device.is_speaker).count(), 1, "{devices:?}");
 }
 
 #[test]

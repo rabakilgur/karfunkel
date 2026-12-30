@@ -52,6 +52,7 @@ fn search(network: Network, stopped: &AtomicBool, found: &dyn Fn(Vec<Device>)) {
     let mut devices = Vec::new();
     let mut known = HashSet::new();
     let mut packet = [0; 9000];
+    let announced = network.listen();
     for round in 0_u32.. {
         // Some only answer the asker if the question says so, and others only if it does not.
         let sockets = network.ask(&question(round % 2 == 1), SSDP_QUESTION.as_bytes());
@@ -62,7 +63,7 @@ fn search(network: Network, stopped: &AtomicBool, found: &dyn Fn(Vec<Device>)) {
                 return;
             }
             let mut new = Vec::new();
-            for (length, ip) in sockets.iter().flat_map(|socket| answers(socket, &mut packet)) {
+            for (length, ip) in sockets.iter().chain(&announced).flat_map(|socket| answers(socket, &mut packet)) {
                 let packet = &length[..];
                 if known.len() < MAX_DEVICES
                     && let Some(url) = location(packet).filter(|url| *url.address.ip() == ip)
@@ -71,9 +72,7 @@ fn search(network: Network, stopped: &AtomicBool, found: &dyn Fn(Vec<Device>)) {
                     // Describing itself takes a device a moment.
                     let sender = sender.clone();
                     let _ = thread::Builder::new().spawn(move || match dlna::describe(network, &url) {
-                        Ok((name, services)) => {
-                            drop(sender.send(Ok(Device { name, address: Address::Dlna(services) })));
-                        }
+                        Ok(device) => drop(sender.send(Ok(device))),
                         Err(error) => {
                             log::info!("{} is no TV: {error:#}", url.address);
                             drop(sender.send(Err(url)));
@@ -127,12 +126,20 @@ fn answers(socket: &UdpSocket, buffer: &mut [u8]) -> Vec<(Vec<u8>, Ipv4Addr)> {
     answers
 }
 
-/// Where a DLNA device describes itself.
+/// Where a DLNA device describes itself, from its answer or from an announcement.
 fn location(packet: &[u8]) -> Option<Url> {
-    let text = str::from_utf8(packet).ok().filter(|text| text.starts_with("HTTP/1.1 200"))?;
-    let headers = text.lines().filter_map(|line| line.split_once(':'));
-    let location = headers.into_iter().find(|(name, _)| name.eq_ignore_ascii_case("location"))?.1;
-    Url::parse(location.trim())
+    let text = str::from_utf8(packet).ok()?;
+    let header = |wanted: &str| {
+        let mut headers = text.lines().filter_map(|line| line.split_once(':'));
+        headers.find(|(name, _)| name.eq_ignore_ascii_case(wanted)).map(|(_, value)| value.trim())
+    };
+    // Everything on the network announces itself, and says goodbye the same way.
+    let is_there =
+        || header("nts") == Some("ssdp:alive") && header("nt").is_some_and(|kind| kind.contains(":MediaRenderer:"));
+    if !text.starts_with("HTTP/1.1 200") && !(text.starts_with("NOTIFY ") && is_there()) {
+        return None;
+    }
+    Url::parse(header("location")?)
 }
 
 fn question(to_asker: bool) -> Vec<u8> {
@@ -165,7 +172,7 @@ fn chromecasts(packet: &[u8], ip: Ipv4Addr) -> Vec<Device> {
             return None;
         }
         let name = text("fn").filter(|name| !name.is_empty()).unwrap_or(instance).to_owned();
-        Some(Device { name, address: Address::Chromecast(SocketAddrV4::new(ip, *port)) })
+        Some(Device { name, is_speaker: false, address: Address::Chromecast(SocketAddrV4::new(ip, *port)) })
     });
     devices.collect()
 }
@@ -301,6 +308,18 @@ mod tests {
                 names(&broken);
             }
         }
+    }
+
+    #[test]
+    fn announcements_say_the_same_as_answers() {
+        let text = |kind: &str, state: &str| {
+            format!(
+                "NOTIFY * HTTP/1.1\r\nLocation: http://192.168.1.20:9197/dmr\r\nNTS: ssdp:{state}\r\nNT: urn:schemas-upnp-org:{kind}:1\r\n\r\n"
+            )
+        };
+        assert!(location(text("device:MediaRenderer", "alive").as_bytes()).is_some());
+        assert_eq!(location(text("device:MediaRenderer", "byebye").as_bytes()), None);
+        assert_eq!(location(text("device:MediaServer", "alive").as_bytes()), None, "it plays nothing");
     }
 
     #[test]

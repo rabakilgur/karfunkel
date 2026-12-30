@@ -3,12 +3,15 @@
 use std::{
     io::{self, Error, ErrorKind, Read, Write},
     net::{Ipv4Addr, SocketAddrV4, TcpStream, UdpSocket},
-    os::windows::io::AsRawSocket,
+    os::windows::io::{AsRawSocket, FromRawSocket},
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, ensure};
-use windows::Win32::Networking::WinSock::{IP_MULTICAST_IF, IPPROTO_IP, SOCKET, setsockopt};
+use windows::Win32::Networking::WinSock::{
+    AF_INET, IP_MULTICAST_IF, IPPROTO_IP, IPPROTO_UDP, SO_REUSEADDR, SOCK_DGRAM, SOCKADDR, SOCKADDR_IN, SOCKET,
+    SOL_SOCKET, WSA_FLAG_NO_HANDLE_INHERIT, WSA_FLAG_OVERLAPPED, WSADATA, WSASocketW, WSAStartup, bind, setsockopt,
+};
 
 use crate::share::{is_local, local_addresses};
 
@@ -24,14 +27,14 @@ const MAX_REPLY: usize = 1024 * 1024;
 pub enum Network {
     /// The networks this computer is in.
     Home,
-    /// Only this computer. Devices are looked for at these ports of 127.0.0.1.
-    Local { mdns: u16, ssdp: u16 },
+    /// Only this computer. Devices are looked for at two ports of 127.0.0.1, and may announce themselves at the third.
+    Local { mdns: u16, ssdp: u16, announced: u16 },
 }
 
 impl Network {
     /// For the app, which stays on this computer if `is_local` says so. The ports are those of `examples/tv.rs`.
     pub fn new() -> Self {
-        if is_local() { Self::Local { mdns: 15353, ssdp: 11900 } } else { Self::Home }
+        if is_local() { Self::Local { mdns: 15353, ssdp: 11900, announced: 0 } } else { Self::Home }
     }
 
     fn check(self, ip: Ipv4Addr) -> io::Result<()> {
@@ -55,7 +58,7 @@ impl Network {
     pub(super) fn ask(self, mdns_question: &[u8], ssdp_question: &[u8]) -> Vec<UdpSocket> {
         let (addresses, mdns, ssdp) = match self {
             Self::Home => (local_addresses(), MDNS, SSDP),
-            Self::Local { mdns, ssdp } => {
+            Self::Local { mdns, ssdp, .. } => {
                 let port = |port| SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
                 (vec![Ipv4Addr::LOCALHOST], port(mdns), port(ssdp))
             }
@@ -79,6 +82,27 @@ impl Network {
         let sockets = addresses.into_iter().map(|address| (address, ask(address)));
         let log = |(address, socket): (_, io::Result<_>)| {
             socket.inspect_err(|error| log::warn!("cannot look for devices from {address}: {error}")).ok()
+        };
+        sockets.filter_map(log).collect()
+    }
+
+    /// The sockets where devices announce themselves without being asked, which is all that some do. Reading from them never waits.
+    pub(super) fn listen(self) -> Vec<UdpSocket> {
+        let (addresses, port) = match self {
+            Self::Home => (local_addresses(), SSDP.port()),
+            Self::Local { announced, .. } => (vec![Ipv4Addr::LOCALHOST], announced),
+        };
+        let listen = |address: Ipv4Addr| {
+            let socket = bind_shared(SocketAddrV4::new(address, port))?;
+            socket.set_nonblocking(true)?;
+            if self == Self::Home {
+                socket.join_multicast_v4(SSDP.ip(), &address)?;
+            }
+            Ok(socket)
+        };
+        let sockets = addresses.into_iter().map(|address| (address, listen(address)));
+        let log = |(address, socket): (_, io::Result<_>)| {
+            socket.inspect_err(|error| log::warn!("cannot listen for devices at {address}: {error}")).ok()
         };
         sockets.filter_map(log).collect()
     }
@@ -112,6 +136,28 @@ impl Network {
                 length => received.extend_from_slice(&chunk[..length]),
             }
         }
+    }
+}
+
+/// A socket at a port that others use as well, as Windows itself does with the one for SSDP. That has to be said before the socket gets its port, which the standard library has no way for.
+fn bind_shared(address: SocketAddrV4) -> io::Result<UdpSocket> {
+    let place = SOCKADDR_IN::from(address);
+    let size = size_of::<SOCKADDR_IN>() as i32;
+    // SAFETY: all pointers are to values that outlive the calls, and the new socket has no other owner.
+    unsafe {
+        let error = WSAStartup(0x202, &mut WSADATA::default());
+        if error != 0 {
+            return Err(Error::from_raw_os_error(error));
+        }
+        let flags = WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT;
+        let socket = WSASocketW(AF_INET.0.into(), SOCK_DGRAM.0, IPPROTO_UDP.0, None, 0, flags)?;
+        let owner = UdpSocket::from_raw_socket(socket.0 as _);
+        if setsockopt(socket, SOL_SOCKET, SO_REUSEADDR, Some(&1_i32.to_ne_bytes())) != 0
+            || bind(socket, (&raw const place).cast::<SOCKADDR>(), size) != 0
+        {
+            return Err(Error::last_os_error());
+        }
+        Ok(owner)
     }
 }
 
@@ -197,7 +243,7 @@ fn unchunk(mut chunked: &[u8]) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
 
-    const LOCAL: Network = Network::Local { mdns: 1, ssdp: 2 };
+    const LOCAL: Network = Network::Local { mdns: 1, ssdp: 2, announced: 0 };
 
     #[test]
     fn local_never_leaves_this_computer() {
@@ -212,6 +258,16 @@ mod tests {
         let sockets = LOCAL.ask(b"a", b"b");
         assert_eq!(sockets.len(), 1);
         assert!(sockets[0].local_addr().unwrap().ip().is_loopback());
+        let sockets = LOCAL.listen();
+        assert_eq!(sockets.len(), 1);
+        assert!(sockets[0].local_addr().unwrap().ip().is_loopback());
+    }
+
+    #[test]
+    fn a_port_can_be_shared() {
+        let first = bind_shared(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let std::net::SocketAddr::V4(address) = first.local_addr().unwrap() else { unreachable!() };
+        assert_eq!(bind_shared(address).unwrap().local_addr().unwrap(), address.into());
     }
 
     #[test]

@@ -37,7 +37,7 @@ mod remote;
 /// How often the window and the TV are compared.
 const STEP: Duration = Duration::from_millis(250);
 /// After this long without a TV, the page says what may be the reason.
-const PATIENCE: Duration = Duration::from_secs(6);
+const PATIENCE: Duration = Duration::from_secs(10);
 /// How long the app waits for the TV to stop before it closes.
 const GOODBYE: Duration = Duration::from_secs(2);
 /// What changes in mpv while a TV plays, besides what the window shows.
@@ -567,13 +567,15 @@ pub fn menu_row(cx: &mut Context<Menu>) -> AnyElement {
 fn page(finder: &Entity<Finder>, menu: &Menu, cx: &mut Context<Menu>) -> Page {
     let page = Page::new(tr("Play on a TV"));
     let Some(status) = casting(cx).read(cx).status() else {
+        let is_video = share::media(menu.player.state(cx)).is_some_and(|media| media.width > 0);
         let found = finder.read(cx);
-        let note = match (found.devices.is_empty(), found.patient) {
+        let mut devices = found.devices.iter().filter(|device| !(is_video && device.is_speaker)).peekable();
+        let note = match (devices.peek().is_none(), found.patient) {
             (true, true) => Some(tr("No TV found. It has to be switched on and in the same network as this computer.")),
             (_, false) => Some(tr("Looking for TVs…")),
             (false, true) => None,
         };
-        let devices = found.devices.iter().map(|device| {
+        let devices = devices.map(|device| {
             let chosen = device.clone();
             action_row(icons::TV, device.name.clone(), move |_, _, cx| {
                 casting(cx).clone().update(cx, |casting, cx| casting.start(chosen.clone(), cx));

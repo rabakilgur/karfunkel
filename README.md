@@ -83,7 +83,7 @@ Sharing uses plain HTTP and has **no password**. Anyone who can reach your compu
 
 ### On a TV
 
-"Play on a TV" on the same page of the gear menu lists the Chromecasts and the TVs with DLNA on your network. The video goes on there, at the same position and with its subtitles, and what the TV cannot play is converted while it plays. The window stays the remote control: pausing, jumping, the volume, the next file, subtitles, the sound track and the quality all work as always. When you stop it in the window, the video goes on there at once. When you stop it with a phone or at the TV, it is paused in the window at the same position. Karfunkel has to stay open, as it sends the file.
+"Play on a TV" on the same page of the gear menu lists the Chromecasts and the TVs with DLNA on your network. If a TV is missing, look for a setting such as "Content Sharing" on it, and let Karfunkel through the firewall when Windows asks. The video goes on there, at the same position and with its subtitles, and what the TV cannot play is converted while it plays. The window stays the remote control: pausing, jumping, the volume, the next file, subtitles, the sound track and the quality all work as always. When you stop it in the window, the video goes on there at once. When you stop it with a phone or at the TV, it is paused in the window at the same position. Karfunkel has to stay open, as it sends the file.
 
 "Phone remote" shows an address and a QR code for a page with the same buttons, for those on the sofa. It exists while the TV plays, and anyone on your network can use it.
 

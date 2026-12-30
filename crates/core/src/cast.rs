@@ -31,6 +31,8 @@ const CANNOT_PLAY: &str = "the TV can't play this file";
 pub struct Device {
     /// As its owner calls it.
     pub name: String,
+    /// Whether it says that it plays nothing but sound.
+    pub is_speaker: bool,
     address: Address,
 }
 
