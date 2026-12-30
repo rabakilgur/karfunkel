@@ -29,7 +29,7 @@ try {
     }
     $licenses = (New-Item -ItemType Directory -Force (Join-Path $stage 'licenses')).FullName
 
-    Copy-Item $program, 'runtime\libmpv-2.dll', 'runtime\rife.dll', 'runtime\rife-4.25.lite-exits.gguf', 'runtime\ffmpeg.exe', 'README.md', 'LICENSE', 'THIRD-PARTY-NOTICES.md' $stage
+    Copy-Item $program, 'runtime\libmpv-2.dll', 'runtime\rife.dll', 'runtime\rife-4.25.lite-exits.gguf', 'runtime\ffmpeg.exe', 'runtime\speech.exe', 'README.md', 'LICENSE', 'THIRD-PARTY-NOTICES.md' $stage
     Copy-Item 'assets\library-licenses.txt' $licenses
     if (Test-Path 'assets\shaders') {
         Copy-Item 'assets\shaders' (Join-Path $stage 'shaders') -Recurse

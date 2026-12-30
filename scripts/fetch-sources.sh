@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Collects the source of everything inside libmpv-2.dll and ffmpeg.exe in dist/third-party-sources.tar. Their licences ask for it to be offered along with them.
+# Collects the source of everything inside libmpv-2.dll, ffmpeg.exe and speech.exe in dist/third-party-sources.tar. Their licences ask for it to be offered along with them.
 # Runs on Ubuntu with autoconf, automake, autopoint, cargo, gettext, libtool, meson, python3 and subversion.
 # The revisions belong to the binaries that build-runtime.sh builds and fetch-runtime.ps1 pins. Change them together, then copy library-licenses.txt from the result to assets/.
 set -euo pipefail
@@ -48,16 +48,16 @@ add_ffmpeg() {
     add "$1" ffmpeg "$url $2 with the change of $fix" "git-mini-clone $url $2 . && git fetch --depth=2 origin $fix && git diff FETCH_HEAD^ FETCH_HEAD | git apply"
 }
 
-# Queues every library in the image that FFmpeg-Builds made from this commit for its variant win64-gpl. build-runtime.sh takes libdvdcss out.
+# Queues every library in the image that FFmpeg-Builds made from this commit for its variant win64-gpl. build-runtime.sh takes libdvdcss out. A second argument takes only those with this in their path.
 add_image() {
-    local binary=$1 commit=a6222845551dbde93de4ada2df6b9e3b0057830a recipe="$work/recipe-$1" script commands
+    local binary=$1 part=${2:-} commit=a6222845551dbde93de4ada2df6b9e3b0057830a recipe="$work/recipe-$1" script commands
     git init -q "$recipe"
     git -C "$recipe" fetch -q --depth=1 https://github.com/FFmpeg-Builds/FFmpeg-Builds.git "$commit"
     git -C "$recipe" checkout -q FETCH_HEAD
     for script in "$recipe"/images/base/*.sh; do install "$script" "$work/bin/$(basename "$script" .sh)"; done
     add_git "$binary" FFmpeg-Builds https://github.com/FFmpeg-Builds/FFmpeg-Builds.git "$commit"
     for script in "$recipe"/scripts.d/*.sh "$recipe"/scripts.d/*/*.sh; do
-        [[ $script != */30-libdvdcss.sh ]] || continue
+        [[ $script == *"$part"* && $script != */30-libdvdcss.sh ]] || continue
         commands=$(
             set +u
             cd "$recipe"
@@ -90,6 +90,11 @@ add libmpv mujs 'https://github.com/ArtifexSoftware/mujs.git 1.3.8, https://wrap
 add_image ffmpeg
 add_ffmpeg ffmpeg b19b76de5528db185d0887a931957afbb16d3194
 
+add_git speech whisper.cpp https://github.com/ggml-org/whisper.cpp.git 96ec4d9823e9d0211944172da35f9f29134af990
+add_image speech vulkan
+add speech silero-vad 'https://huggingface.co/ggml-org/whisper-vad 9ffd54a1e1ee413ddf265af9913beaf518d1639b, made from https://github.com/snakers4/silero-vad v6.2' \
+    'curl -fsSLO https://raw.githubusercontent.com/snakers4/silero-vad/v6.2/LICENSE && curl -fsSL https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v6.2.0.bin -o ggml-silero-v6.2.0.bin'
+
 export PATH="$work/bin:$PATH"
 xargs -0 -n2 -P8 bash -c 'fetch "$@" > "$work/logs/$1" 2>&1 || { tail -n 30 "$work/logs/$1"; echo "Could not fetch $1"; exit 1; }' _ < "$work/queue"
 
@@ -109,18 +114,18 @@ for component in sorted(root.iterdir()):
         name = component.name.rsplit("_", 1)[0] + "/" + path.relative_to(component).as_posix()
         places.setdefault(text, set()).add(name)
 with open(sys.argv[2], "w", encoding="utf-8", newline="\n") as result:
-    result.write("Licence texts of the libraries inside libmpv-2.dll and ffmpeg.exe and of rife.dll, each after the places in their source where it was found.\n")
+    result.write("Licence texts of the libraries inside libmpv-2.dll, ffmpeg.exe and speech.exe and of rife.dll, each after the places in their source where it was found.\n")
     result.write("These have no licence file, their terms are at the top of their source files: " + ", ".join(sorted(set(without))) + "\n")
     for text, names in places.items():
         result.write("\n" + "=" * 80 + "\n" + "\n".join(sorted(names)) + "\n" + "-" * 80 + "\n" + text + "\n")
 PYTHON
 
 cat > "$out/README.txt" << 'TEXT'
-Source code of the programs that Karfunkel ships next to its own, libmpv-2.dll with rife.dll, which it loads, and ffmpeg.exe, with all libraries inside them.
+Source code of the programs that Karfunkel ships next to its own, libmpv-2.dll with rife.dll, which it loads, ffmpeg.exe and speech.exe, with all libraries inside them.
 
-libmpv.txt and ffmpeg.txt list what is inside libmpv-2.dll and ffmpeg.exe: the archive in libraries/, then where it comes from and its revision. The archives leave out the version history.
+libmpv.txt, ffmpeg.txt and speech.txt list what is inside libmpv-2.dll, ffmpeg.exe and speech.exe: the archive in libraries/, then where it comes from and its revision. The archives leave out the version history.
 
-libmpv-2.dll and ffmpeg.exe were built by scripts/build-runtime.sh, and rife.dll by scripts/build-rife.ps1, both run by .github/workflows/runtime.yml in https://github.com/rabakilgur/karfunkel, inside the image that FFmpeg-Builds makes for its variant "win64 gpl". The archive of FFmpeg-Builds holds the build steps and patches of the libraries in that image; to build it with these archives instead of downloading, put them into its folder .cache/downloads. Its libdvdcss is not here because the programs were built without it.
+libmpv-2.dll and ffmpeg.exe were built by scripts/build-runtime.sh, speech.exe by scripts/build-speech.sh from scripts/speech.cpp, and rife.dll by scripts/build-rife.ps1, all run by .github/workflows/runtime.yml in https://github.com/rabakilgur/karfunkel, inside the image that FFmpeg-Builds makes for its variant "win64 gpl". The archive of FFmpeg-Builds holds the build steps and patches of the libraries in that image; to build it with these archives instead of downloading, put them into its folder .cache/downloads. Its libdvdcss is not here because the programs were built without it.
 
 library-licenses.txt holds the licence texts.
 TEXT

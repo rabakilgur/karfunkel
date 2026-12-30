@@ -1,12 +1,12 @@
-# Downloads the pinned libmpv-2.dll, rife.dll with its network and ffmpeg.exe into runtime/, checking the SHA-256 hash.
+# Downloads the pinned libmpv-2.dll, rife.dll with its network, ffmpeg.exe and speech.exe into runtime/, checking the SHA-256 hash.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $runtime = Join-Path (Split-Path $PSScriptRoot) 'runtime'
-$files = 'libmpv-2.dll', 'rife.dll', 'rife-4.25.lite-exits.gguf', 'ffmpeg.exe'
+$files = 'libmpv-2.dll', 'rife.dll', 'rife-4.25.lite-exits.gguf', 'ffmpeg.exe', 'speech.exe'
 
-# They come from build-runtime.sh and build-rife.ps1, and fetch-sources.sh collects the source of exactly these builds, so change them together.
-$url = 'https://github.com/rabakilgur/karfunkel/releases/download/runtime-2/libmpv-and-ffmpeg.zip'
-$sha256 = '9654dc3e4eaa70673e268a175ded188d1a0870a1565abb234505ac9976bb1ea3'
+# They come from build-runtime.sh, build-rife.ps1 and build-speech.sh, and fetch-sources.sh collects the source of exactly these builds, so change them together.
+$url = 'https://github.com/rabakilgur/karfunkel/releases/download/runtime-3/libmpv-and-ffmpeg.zip'
+$sha256 = '1ce07c657fc95c31bbcecf51b472abe2c8c6c12be0cd861c24d26e1569db36b6'
 
 New-Item -ItemType Directory -Force $runtime | Out-Null
 if ($files | Where-Object { -not (Test-Path (Join-Path $runtime $_)) }) {

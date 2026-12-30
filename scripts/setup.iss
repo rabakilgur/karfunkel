@@ -66,10 +66,12 @@ Source: "{#Stage}\*"; Excludes: "\karfunkel.exe"; DestDir: "{app}"; Flags: ignor
 Source: "{#Stage}\karfunkel.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [UninstallDelete]
-; Caches. The settings and the positions to resume at stay.
+; Caches, the network that understands speech, and the subtitles made with it. The settings and the positions to resume at stay.
 Type: filesandordirs; Name: "{localappdata}\{#Name}\intros"
 Type: filesandordirs; Name: "{localappdata}\{#Name}\rife"
 Type: filesandordirs; Name: "{localappdata}\{#Name}\shaders"
+Type: filesandordirs; Name: "{localappdata}\{#Name}\speech"
+Type: filesandordirs; Name: "{localappdata}\{#Name}\subtitles"
 Type: dirifempty; Name: "{localappdata}\{#Name}"
 
 [Icons]
