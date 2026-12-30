@@ -6,13 +6,13 @@ use std::{
     hash::{Hash, Hasher},
     io::{self, Read},
     path::{Path, PathBuf},
-    process::{Child, Stdio},
+    process::{Child, Command, Stdio},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     thread,
     time::Duration,
 };
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use windows::Win32::Globalization::{CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS, MultiByteToWideChar};
 
 use super::unique_number;
@@ -58,60 +58,88 @@ impl Subtitle {
     }
 }
 
+/// ffmpeg processes that end together.
+#[derive(Default)]
+pub struct Processes(Mutex<Running>);
+
+#[derive(Default)]
+struct Running {
+    stopped: bool,
+    processes: Vec<Process>,
+}
+
+type Process = Arc<Mutex<Child>>;
+
+impl Processes {
+    fn spawn(&self, command: &mut Command) -> io::Result<Process> {
+        let mut running = lock(&self.0);
+        if running.stopped {
+            return Err(io::Error::other("no longer shared"));
+        }
+        running.processes.retain(is_running);
+        let process = Arc::new(Mutex::new(ffmpeg::spawn(command)?));
+        running.processes.push(process.clone());
+        Ok(process)
+    }
+
+    /// Ends all of them. No more are started afterwards.
+    pub fn stop(&self) {
+        let mut running = lock(&self.0);
+        running.stopped = true;
+        running.processes.drain(..).for_each(|process| end(&process));
+    }
+}
+
+fn is_running(process: &Process) -> bool {
+    matches!(lock(process).try_wait(), Ok(None))
+}
+
+fn has_failed(process: &Process) -> bool {
+    !matches!(lock(process).try_wait(), Ok(None)) && !succeeds(process)
+}
+
+/// Waits for the end without keeping others from ending the process.
+fn succeeds(process: &Process) -> bool {
+    while is_running(process) {
+        thread::sleep(Duration::from_millis(20));
+    }
+    lock(process).try_wait().is_ok_and(|status| status.is_some_and(|status| status.success()))
+}
+
+fn end(process: &Process) {
+    let mut process = lock(process);
+    let _ = process.kill();
+    let _ = process.wait();
+}
+
 /// The WebVTT versions of one video's subtitles.
 pub struct Texts {
     video: PathBuf,
     directory: PathBuf,
-    state: Mutex<State>,
-}
-
-#[derive(Default)]
-struct State {
-    stopped: bool,
+    processes: Processes,
     /// Writes all tracks of the video at once, as finding one takes reading the whole file.
-    all: Option<Arc<Conversion>>,
+    all: Mutex<Option<Arc<Conversion>>>,
 }
 
 /// An ffmpeg process that writes WebVTT files. They grow while it is running.
 struct Conversion {
-    process: Mutex<Child>,
-    /// Deleted at the end.
-    files: Vec<PathBuf>,
+    process: Process,
+    /// The streams and their files.
+    tracks: Vec<(i64, PathBuf)>,
+    /// What it reads, if that is not the user's file.
+    copy: Option<PathBuf>,
 }
 
 impl Conversion {
-    /// `tracks` are pairs of a stream and the file it goes to.
-    fn start(input: &Path, tracks: Vec<(i64, PathBuf)>, copy: Option<PathBuf>, is_video: bool) -> io::Result<Self> {
-        let mut command = ffmpeg::command();
-        command.args(["-v", "error"]);
-        // Times count from the beginning of the video. In a file of their own, that is zero and not the first subtitle.
-        if !is_video {
-            command.arg("-copyts");
-        }
-        command.arg("-i").arg(copy.as_deref().unwrap_or(input));
-        for (stream, file) in &tracks {
-            command.args(["-map", &format!("0:{stream}"), "-flush_packets", "1", "-f", "webvtt"]).arg(file);
-        }
-        let process = ffmpeg::spawn(command.stdout(Stdio::null()).stderr(Stdio::null()))?;
-        let files = tracks.into_iter().map(|(_, file)| file).chain(copy).collect();
-        Ok(Self { process: Mutex::new(process), files })
-    }
-
-    fn is_done(&self) -> bool {
-        !matches!(lock(&self.process).try_wait(), Ok(None))
-    }
-
-    fn stop(&self) {
-        let mut process = lock(&self.process);
-        let _ = process.kill();
-        let _ = process.wait();
+    fn path(&self, stream: i64) -> Option<PathBuf> {
+        self.tracks.iter().find(|track| track.0 == stream).map(|track| track.1.clone())
     }
 }
 
 impl Drop for Conversion {
     fn drop(&mut self) {
-        self.stop();
-        for file in &self.files {
+        end(&self.process);
+        for file in self.tracks.iter().map(|track| &track.1).chain(&self.copy) {
             let _ = fs::remove_file(file);
         }
     }
@@ -129,48 +157,63 @@ pub struct Reader {
 impl Texts {
     /// `directory` is where the files go.
     pub fn new(video: PathBuf, directory: PathBuf) -> Self {
-        Self { video, directory, state: Mutex::default() }
+        Self { video, directory, processes: Processes::default(), all: Mutex::default() }
     }
 
     /// Starts to convert a track. `all` are the tracks that viewers may choose from.
     pub fn read(&self, subtitle: &Subtitle, all: &[Subtitle]) -> Result<Reader> {
-        let new_file = |extension: &str| self.directory.join(format!("{}.{extension}", unique_number()));
-        let (conversion, path) = if let Some(file) = &subtitle.file {
+        let conversion = if let Some(file) = &subtitle.file {
             // It may have changed since the last time, and it does not take long.
             let copy = match in_utf8(file)? {
                 Some(text) => {
-                    let copy = new_file("txt");
+                    let copy = self.new_file("txt");
                     fs::write(&copy, text)?;
                     Some(copy)
                 }
                 None => None,
             };
-            let path = new_file("vtt");
-            (Arc::new(Conversion::start(file, vec![(subtitle.stream, path.clone())], copy, false)?), path)
+            Arc::new(self.convert(file, &[subtitle.stream], copy)?)
         } else {
-            let mut state = lock(&self.state);
-            anyhow::ensure!(!state.stopped, "no longer shared");
-            let path = |stream: i64| self.directory.join(format!("{stream}.vtt"));
-            let conversion = match &state.all {
+            let mut shared = lock(&self.all);
+            match shared.as_ref().filter(|conversion| !has_failed(&conversion.process)) {
                 Some(conversion) => conversion.clone(),
                 None => {
                     // shortcut: a video that is not indexed by subtitles is read from its beginning, start at the viewer's position if that takes too long on slow drives.
                     let tracks = all.iter().filter(|track| track.file.is_none() && track.is_text());
-                    let tracks = tracks.map(|track| (track.stream, path(track.stream))).collect();
-                    state.all.insert(Arc::new(Conversion::start(&self.video, tracks, None, true)?)).clone()
+                    let streams: Vec<_> = tracks.map(|track| track.stream).collect();
+                    shared.insert(Arc::new(self.convert(&self.video, &streams, None)?)).clone()
                 }
-            };
-            (conversion, path(subtitle.stream))
+            }
         };
+        let path = conversion.path(subtitle.stream).context("no such track")?;
         Ok(Reader { conversion, path, file: None, rest: Vec::new() })
     }
 
-    pub fn stop(&self) {
-        let mut state = lock(&self.state);
-        state.stopped = true;
-        if let Some(conversion) = state.all.take() {
-            conversion.stop();
+    /// Never the same name twice, because files of the last video may still be there.
+    fn new_file(&self, extension: &str) -> PathBuf {
+        self.directory.join(format!("{}.{extension}", unique_number()))
+    }
+
+    /// Reads `copy` instead of `input` if there is one.
+    fn convert(&self, input: &Path, streams: &[i64], copy: Option<PathBuf>) -> io::Result<Conversion> {
+        let mut command = ffmpeg::command();
+        command.args(["-v", "error"]);
+        // Times count from the beginning of the video. In a file of their own, that is zero and not the first subtitle.
+        if input != self.video {
+            command.arg("-copyts");
         }
+        command.arg("-i").arg(copy.as_deref().unwrap_or(input));
+        let tracks: Vec<_> = streams.iter().map(|&stream| (stream, self.new_file("vtt"))).collect();
+        for (stream, file) in &tracks {
+            command.args(["-map", &format!("0:{stream}"), "-flush_packets", "1", "-f", "webvtt"]).arg(file);
+        }
+        let process = self.processes.spawn(command.stdout(Stdio::null()).stderr(Stdio::null()))?;
+        Ok(Conversion { process, tracks, copy })
+    }
+
+    pub fn stop(&self) {
+        self.processes.stop();
+        *lock(&self.all) = None;
     }
 }
 
@@ -178,35 +221,49 @@ impl Reader {
     /// The next complete cues, or `None` at the end. Waits for a moment and may return nothing yet.
     pub fn next(&mut self) -> io::Result<Option<String>> {
         // In this order, as the last cues may come right before the end.
-        let is_done = self.conversion.is_done();
+        let is_done = !is_running(&self.conversion.process);
         if self.file.is_none() {
             self.file = File::open(&self.path).ok();
         }
         let read = self.file.as_mut().map_or(Ok(0), |file| file.read_to_end(&mut self.rest))?;
         if read == 0 && is_done {
             let rest = std::mem::take(&mut self.rest);
-            return Ok((!rest.is_empty()).then(|| without_drawings(&String::from_utf8_lossy(&rest))));
+            return Ok((!rest.is_empty()).then(|| clean(&String::from_utf8_lossy(&rest))));
         }
         if read == 0 {
             thread::sleep(Duration::from_millis(100));
         }
-        let end = self.rest.windows(2).rposition(|pair| pair == b"\n\n").map_or(0, |start| start + 2);
+        // Only the beginning of the next cue says that one is complete.
+        let arrow = self.rest.windows(5).rposition(|text| text == b" --> ").unwrap_or(0);
+        let end = self.rest[..arrow].iter().rposition(|&byte| byte == b'\n').map_or(0, |end| end + 1);
         let cues = self.rest.drain(..end).collect::<Vec<_>>();
-        Ok(Some(without_drawings(&String::from_utf8_lossy(&cues))))
+        Ok(Some(clean(&String::from_utf8_lossy(&cues))))
     }
 }
 
-/// Leaves out the shapes that ASS subtitles draw. ffmpeg takes their commands for text, for example `m 0 0 l 100 0`.
-fn without_drawings(cues: &str) -> String {
-    let is_drawing = |cue: &str| {
-        let text = cue.lines().skip_while(|line| !line.contains(" --> ")).skip(1).collect::<Vec<_>>().join(" ");
-        let mut words = text.split_whitespace();
-        let is_command = |word: &str| matches!(word, "m" | "n" | "l" | "b" | "s" | "p" | "c");
-        words.next() == Some("m")
-            && words.clone().count() > 1
-            && words.all(|word| is_command(word) || word.parse::<f64>().is_ok())
-    };
-    cues.split_inclusive("\n\n").filter(|cue| !is_drawing(cue)).collect()
+/// Makes valid WebVTT of what ffmpeg writes: a cue ends at an empty line, so there must be none in its text. Also leaves out cues without a text and the shapes that ASS subtitles draw, whose commands ffmpeg takes for text, for example `m 0 0 l 100 0`.
+fn clean(text: &str) -> String {
+    let mut cleaned = String::new();
+    let mut lines = text.lines().filter(|line| !line.trim().is_empty()).peekable();
+    while let Some(first) = lines.next() {
+        let mut cue = vec![first];
+        while let Some(line) = lines.next_if(|line| !line.contains(" --> ")) {
+            cue.push(line);
+        }
+        if first == "WEBVTT" || cue.len() > 1 && !is_drawing(&cue[1..].join(" ")) {
+            cleaned += &cue.join("\n");
+            cleaned += "\n\n";
+        }
+    }
+    cleaned
+}
+
+fn is_drawing(text: &str) -> bool {
+    let mut words = text.split_whitespace();
+    let is_command = |word: &str| matches!(word, "m" | "n" | "l" | "b" | "s" | "p" | "c");
+    words.next() == Some("m")
+        && words.clone().count() > 1
+        && words.all(|word| is_command(word) || word.parse::<f64>().is_ok())
 }
 
 /// The content of a text file in Windows' old encoding, which ffmpeg does not know, as UTF-8. `None` if ffmpeg can read the file itself.
@@ -241,26 +298,35 @@ pub struct Pictures {
 }
 
 impl Pictures {
-    /// Takes up to a few seconds. `directory` is where a copy of subtitles in a file of their own goes.
-    pub fn prepare(video: &Path, duration: f64, subtitle: &Subtitle, directory: &Path) -> Self {
+    /// Takes up to a few seconds. `directory` is where a copy of subtitles in a file of their own goes. `None` if they cannot be read.
+    pub fn prepare(
+        video: &Path,
+        duration: f64,
+        subtitle: &Subtitle,
+        directory: &Path,
+        processes: &Processes,
+    ) -> Option<Self> {
         let is_blu_ray = subtitle.codec == "hdmv_pgs_subtitle";
-        let canvas = is_blu_ray.then(|| canvas(video, duration, subtitle).unwrap_or((1920, 1080)));
-        let Some(file) = &subtitle.file else { return Self { file: None, stream: subtitle.stream, canvas } };
-        // ffmpeg lets a file begin with its first subtitle, however late that is. Silence from the start on keeps the times.
+        let canvas = is_blu_ray.then(|| canvas(video, duration, subtitle, processes).unwrap_or((1920, 1080)));
+        let Some(file) = &subtitle.file else { return Some(Self { file: None, stream: subtitle.stream, canvas }) };
+        // ffmpeg lets a file begin with its first subtitle, however late that is, and cannot jump within it. A tiny video beside the subtitles keeps their times and has an index.
         let copy = directory.join(format!("{}.mkv", unique_number()));
+        let picture = format!("color=s=16x16:r=1:d={duration:.3}");
         let mut command = ffmpeg::command();
-        command.args(["-v", "error", "-copyts", "-f", "lavfi", "-i", "anullsrc=d=0.1", "-i"]).arg(file);
-        command.args(["-map", &format!("1:{}", subtitle.stream), "-map", "0", "-c:s", "copy"]).arg(&copy);
-        let process = ffmpeg::spawn(command.stdout(Stdio::null()).stderr(Stdio::null()));
-        if !process.and_then(|mut process| process.wait()).is_ok_and(|status| status.success()) {
+        command.args(["-v", "error", "-copyts", "-f", "lavfi", "-i", &picture, "-i"]).arg(file);
+        command.args(["-map", &format!("1:{}", subtitle.stream), "-map", "0", "-c:s", "copy", "-c:v", "ffv1"]);
+        let process = processes.spawn(command.arg(&copy).stdout(Stdio::null()).stderr(Stdio::null()));
+        if !process.is_ok_and(|process| succeeds(&process)) {
             log::warn!("cannot copy subtitles for sharing");
+            let _ = fs::remove_file(copy);
+            return None;
         }
-        Self { file: Some(copy), stream: 0, canvas }
+        Some(Self { file: Some(copy), stream: 0, canvas })
     }
 }
 
 /// The size of the picture that Blu-ray subtitles are placed on, from a moment in the middle of the film. `None` if there are no subtitles around it.
-fn canvas(video: &Path, duration: f64, subtitle: &Subtitle) -> Option<(u32, u32)> {
+fn canvas(video: &Path, duration: f64, subtitle: &Subtitle, processes: &Processes) -> Option<(u32, u32)> {
     let mut command = ffmpeg::command();
     command.args(["-v", "error"]);
     if subtitle.file.is_none() {
@@ -271,10 +337,10 @@ fn canvas(video: &Path, duration: f64, subtitle: &Subtitle) -> Option<(u32, u32)
     command.args(["-map", &map, "-c", "copy", "-flush_packets", "1", "-f", "data", "pipe:1"]);
     // Only the picture says when the minute is over.
     command.args(["-map", "0:V:0?", "-c", "copy", "-f", "null", "-"]);
-    let mut process = ffmpeg::spawn(command.stdout(Stdio::piped()).stderr(Stdio::null())).ok()?;
-    let size = process.stdout.take().and_then(composition_size);
-    let _ = process.kill();
-    let _ = process.wait();
+    let process = processes.spawn(command.stdout(Stdio::piped()).stderr(Stdio::null())).ok()?;
+    let output = lock(&process).stdout.take();
+    let size = output.and_then(composition_size);
+    end(&process);
     size
 }
 
@@ -300,11 +366,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn drawings_are_no_text() {
+    fn cues_become_valid() {
         let text = "WEBVTT\n\n00:01.000 --> 00:02.000\nm 5\n\n00:01.000 --> 00:02.000\nm for metres\n\n";
+        assert_eq!(clean(text), text);
         let drawing = "00:03.000 --> 00:04.000\nm 0 0 l 100 0 100 -100.5 b 0 0 1 1 2 2\n\n";
-        assert_eq!(without_drawings(&format!("{text}{drawing}")), text);
-        assert_eq!(without_drawings(&format!("{drawing}{text}")), text);
+        assert_eq!(clean(&format!("{text}{drawing}00:03.000 --> 00:04.000\n\n")), text);
+        let gaps = "00:01.000 --> 00:02.000\n\nfirst\n\nsecond\n\n00:03.000 --> 00:04.000\nthird\n";
+        let joined = "00:01.000 --> 00:02.000\nfirst\nsecond\n\n00:03.000 --> 00:04.000\nthird\n\n";
+        assert_eq!(clean(gaps), joined);
     }
 
     #[test]

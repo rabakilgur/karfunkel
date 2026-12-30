@@ -177,6 +177,7 @@ impl Sharing {
         let Some(media) = media(self.player.state(cx)) else { return };
         self.port = port;
         self.media = Some(media.clone());
+        self.interrupts = false;
         self.offer = offer(self.player.state(cx), settings::get(cx).share_quality);
         let offer = self.offer.clone();
         self.status = Status::Starting;
