@@ -17,7 +17,10 @@ use std::{
 
 use anyhow::{Context, Result};
 
-use super::{Media, Subtitle, subtitles::Pictures};
+use super::{
+    Media, Subtitle,
+    subtitles::{Pictures, Processes},
+};
 use crate::ffmpeg;
 
 /// The length of a segment in milliseconds. It has to be a multiple of 64 ms, the shortest time with a whole number of AAC frames at 48 kHz: then every ffmpeg process puts the same sound into the same frames.
@@ -50,7 +53,9 @@ pub struct Live {
     directory: PathBuf,
     segments: u32,
     /// Picture subtitles by their names.
-    pictures: Mutex<HashMap<String, Pictures>>,
+    pictures: Mutex<HashMap<String, Arc<Mutex<Option<Pictures>>>>>,
+    /// Those that prepare picture subtitles.
+    processes: Processes,
     state: Mutex<State>,
     changed: Condvar,
 }
@@ -58,8 +63,8 @@ pub struct Live {
 #[derive(Default)]
 struct State {
     stopped: bool,
-    /// Set once the graphics card failed to decode or encode this file.
-    software: bool,
+    /// What the graphics card failed to make.
+    software: Vec<Variant>,
     /// The segments that requests are waiting for.
     awaited: Vec<(Variant, u32)>,
     chunks: Vec<Chunk>,
@@ -131,6 +136,7 @@ impl Live {
             directory,
             segments: segments as u32,
             pictures: Mutex::default(),
+            processes: Processes::default(),
             state: Mutex::default(),
             changed: Condvar::new(),
         }
@@ -157,7 +163,10 @@ impl Live {
         }
         // The first calls take a moment, so they have to come before the lock.
         hardware_encoder();
-        let pictures = variant.burnt.as_ref().map(|subtitle| self.pictures(subtitle));
+        let pictures = match &variant.burnt {
+            Some(subtitle) => Some(self.pictures(subtitle)?),
+            None => None,
+        };
         let mut state = self.lock();
         state.awaited.push((variant.clone(), index));
         let mut attempts = 0;
@@ -203,6 +212,7 @@ impl Live {
 
     /// Ends every process and deletes the segments. No more are made afterwards.
     pub fn stop(&self) {
+        self.processes.stop();
         let mut state = self.lock();
         state.stopped = true;
         // All at once, because each one takes a moment to end.
@@ -243,7 +253,9 @@ impl Live {
         let directory = self.directory.join(id.to_string());
         fs::create_dir(&directory).context("no directory for the segments")?;
         let mut command = ffmpeg::command();
-        let hardware = if state.software { None } else { hardware_encoder() };
+        // Subtitles that cannot be read say nothing about the video.
+        let fails = state.software.iter().any(|failed| failed.burnt.is_none() || failed == variant);
+        let hardware = if fails { None } else { hardware_encoder() };
         self.add_arguments(&mut command, variant.quality, pictures, first, end, hardware);
         command.current_dir(&directory).stdout(Stdio::piped()).stderr(File::create(log_file(&directory))?);
         let mut process = ffmpeg::spawn(&mut command).context("ffmpeg did not start")?;
@@ -288,16 +300,23 @@ impl Live {
         if chunk.next == chunk.first {
             let log = fs::read_to_string(log_file(&chunk.directory)).unwrap_or_default();
             log::warn!("ffmpeg made no segments for sharing: {}", log.trim());
-            state.software = true;
+            let variant = chunk.variant.clone();
+            state.software.push(variant);
             state.chunks.retain(|chunk| chunk.id != id);
         }
         self.changed.notify_all();
     }
 
-    fn pictures(&self, subtitle: &Subtitle) -> Pictures {
-        let mut pictures = self.pictures.lock().unwrap_or_else(PoisonError::into_inner);
-        let prepare = || Pictures::prepare(&self.media.path, self.media.duration, subtitle, &self.directory);
-        pictures.entry(subtitle.id()).or_insert_with(prepare).clone()
+    /// Keeps only those waiting that want the same subtitles.
+    fn pictures(&self, subtitle: &Subtitle) -> Option<Pictures> {
+        let known =
+            self.pictures.lock().unwrap_or_else(PoisonError::into_inner).entry(subtitle.id()).or_default().clone();
+        let mut pictures = known.lock().unwrap_or_else(PoisonError::into_inner);
+        if pictures.is_none() {
+            let (path, duration) = (&self.media.path, self.media.duration);
+            *pictures = Pictures::prepare(path, duration, subtitle, &self.directory, &self.processes);
+        }
+        pictures.clone()
     }
 
     fn add_arguments(

@@ -132,6 +132,7 @@
       let type = "";
       let position = 0;
       let paused = false;
+      let speed = 1;
       let hls;
 
       document.documentElement.lang = text.locale;
@@ -139,9 +140,12 @@
 
       // Forgets the running stream but not the place in it.
       function leave() {
-        if (video.readyState) position = video.currentTime;
+        if (video.readyState) {
+          position = video.currentTime;
+          speed = video.playbackRate;
+        }
         video.onerror = null;
-        hls?.destroy();
+        if (hls) hls.destroy();
         hls = null;
       }
 
@@ -184,7 +188,7 @@
         }
         // Something else has been chosen in the meantime.
         if (wanted !== sources) return;
-        const fragLoadPolicy = structuredClone(Hls.DefaultConfig.fragLoadPolicy);
+        const fragLoadPolicy = Hls.DefaultConfig.fragLoadPolicy;
         // A slow computer may need longer than the usual ten seconds to make a segment.
         fragLoadPolicy.default.maxTimeToFirstByteMs = 60000;
         hls = new Hls({ fragLoadPolicy, startPosition: position });
@@ -198,7 +202,7 @@
 
       let player;
       function loadPlayer() {
-        player ??= new Promise((resolve, reject) => {
+        player = player || new Promise((resolve, reject) => {
           const script = document.createElement("script");
           script.src = "/hls.js";
           script.onload = resolve;
@@ -212,6 +216,7 @@
         // A browser that knows only the sound's format plays just that, without an error.
         if (type.startsWith("video/") && !video.videoWidth) return next();
         if (position && !video.currentTime) video.currentTime = position;
+        video.playbackRate = speed;
         if (paused) return;
         video.play().catch((error) => {
           if (error.name !== "NotAllowedError") return;
@@ -244,9 +249,53 @@
         label.hidden = options.length < 2;
       }
 
+      // Text tracks by the names of their subtitles. The page fills them itself, because the video would not start before a `<track>` has been loaded to its end, and that can take minutes.
       const tracks = new Map();
+      let loading;
       function showTexts() {
-        for (const [id, { track }] of tracks) track.mode = id === subtitle ? "showing" : "disabled";
+        if (loading) loading.abort();
+        loading = null;
+        for (const [id, track] of tracks) {
+          const isChosen = id === subtitle;
+          if (track.mode !== (isChosen ? "showing" : "disabled")) track.mode = isChosen ? "showing" : "disabled";
+          if (isChosen && !track.isComplete) load(id, track);
+        }
+      }
+
+      async function load(id, track) {
+        const { signal } = (loading = new AbortController());
+        const known = new Set([...(track.cues || [])].map((cue) => cue.id));
+        try {
+          const response = await fetch(`${config.texts}${id}.vtt`, { signal });
+          if (!response.ok) return;
+          const reader = response.body.getReader();
+          const decoder = new TextDecoder();
+          let rest = "";
+          let count = 0;
+          for (;;) {
+            const { done, value } = await reader.read();
+            rest += decoder.decode(value, { stream: !done });
+            const parts = rest.split("\n\n");
+            rest = parts.pop();
+            for (const part of parts) {
+              const cue = parseCue(part);
+              if (!cue) continue;
+              // A part of them may be there from the last time.
+              cue.id = String(count++);
+              if (!known.has(cue.id)) track.addCue(cue);
+            }
+            if (done) break;
+          }
+          track.isComplete = true;
+        } catch (error) {
+          if (error.name !== "AbortError") console.warn(error);
+        }
+      }
+
+      function parseCue(part) {
+        const [times, ...lines] = part.split("\n");
+        const [start, end] = times.split(" --> ").map((time) => time.split(":").reduce((sum, next) => sum * 60 + Number(next), 0));
+        return end > start ? new VTTCue(start, end, lines.join("\n")) : null;
       }
 
       function chooseSubtitle(id) {
@@ -267,27 +316,32 @@
         subtitle.name = subtitleName(subtitle, index);
         // The browser cannot offer pictures in its own menu.
         if (subtitle.isPicture) return;
-        const track = document.createElement("track");
-        track.kind = "subtitles";
-        track.label = subtitle.name;
-        if (subtitle.language) track.srclang = subtitle.language;
-        track.src = `${config.texts}${subtitle.id}.vtt`;
-        video.append(track);
-        // Browsers switch on tracks in the user's language, but not those that have been switched before.
-        track.track.mode = "hidden";
+        const track = video.addTextTrack("subtitles", subtitle.name, subtitle.language || "");
+        track.mode = "disabled";
         tracks.set(subtitle.id, track);
       });
       fill("subtitles", subtitleList, [["", text.off], ...config.subtitles.map(({ id, name }) => [id, name])], subtitle);
       const qualities = config.qualities.map((name) => [name, name === "original" ? "Original" : `${name}p`]);
       fill("quality", qualityList, qualities, quality);
-      subtitleList.onchange = () => chooseSubtitle(subtitleList.value);
+      subtitleList.onchange = () => {
+        chooseSubtitle(subtitleList.value);
+        release(subtitleList);
+      };
       qualityList.onchange = () => {
         quality = qualityList.value;
         change();
+        release(qualityList);
       };
+      // The lists stay visible while one has the focus, which only helps those who use the keyboard.
+      let usesKeyboard = false;
+      function release(list) {
+        if (!usesKeyboard) list.blur();
+      }
+      addEventListener("keydown", () => (usesKeyboard = true), true);
+      addEventListener("pointerdown", () => (usesKeyboard = false), true);
       // The browser's own menu.
       video.textTracks.onchange = () => {
-        const [id] = [...tracks].find(([, { track }]) => track.mode === "showing") ?? [""];
+        const [id] = [...tracks].find(([, track]) => track.mode === "showing") ?? [""];
         if (id !== subtitle && (id || !byId.get(subtitle)?.isPicture)) chooseSubtitle(id);
       };
 

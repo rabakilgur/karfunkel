@@ -632,8 +632,8 @@ fn text_subtitles_become_webvtt() {
     }
 }
 
-/// Blu-ray subtitles with a white box of 400 x 100 pixels near the bottom of a full HD picture between two times in seconds.
-fn blu_ray_subtitles(from: u32, to: u32) -> Vec<u8> {
+/// Blu-ray subtitles for a picture of the given size with a white box between two times in seconds.
+fn blu_ray_subtitles(picture: [u16; 2], [x, y, width, height]: [u16; 4], from: u32, to: u32) -> Vec<u8> {
     let segment = |time: u32, kind: u8, content: &[u8]| {
         let mut segment = b"PG".to_vec();
         segment.extend((time * 90_000).to_be_bytes());
@@ -644,8 +644,7 @@ fn blu_ray_subtitles(from: u32, to: u32) -> Vec<u8> {
         segment
     };
     let words = |words: &[u16]| words.iter().flat_map(|word| word.to_be_bytes()).collect::<Vec<_>>();
-    let (x, y, width, height) = (760, 930, 400, 100);
-    let size = words(&[1920, 1080]);
+    let size = words(&picture);
     let shown = [&size[..], &[0x10, 0, 0, 0x80, 0, 0, 1, 0, 0, 0, 0], &words(&[x, y])].concat();
     let window = [&[1, 0][..], &words(&[x, y, width, height])].concat();
     let line = [0, 0xC0 | (width >> 8) as u8, width as u8, 1, 0, 0];
@@ -667,7 +666,7 @@ fn blu_ray_subtitles(from: u32, to: u32) -> Vec<u8> {
 #[test]
 fn picture_subtitles_are_burnt_in() {
     let directory = Directory::new("pictures");
-    let sup = directory.file("clip.sup", &blu_ray_subtitles(8, 14));
+    let sup = directory.file("clip.sup", &blu_ray_subtitles([1920, 1080], [760, 930, 400, 100], 8, 14));
     // Without the black bars, the picture is less high than the one the subtitles are made for.
     let plain = directory.clip("plain.mkv", "color=c=black:s=1920x800:r=24:d=24 -c:v libx264 -preset ultrafast");
     let video = directory.0.join("video.mkv");
@@ -680,9 +679,19 @@ fn picture_subtitles_are_burnt_in() {
         .args(["-map", "0", "-map", "1", "-c", "copy"]);
     assert!(command.arg(&video).status().unwrap().success());
 
+    // Those of DVDs are stretched to the video.
+    let small = directory.file("small.sup", &blu_ray_subtitles([720, 576], [300, 480, 120, 54], 8, 14));
+    let dvd = directory.0.join("dvd.mkv");
+    let mut command = ffmpeg::command();
+    command.args(["-v", "error", "-copyts", "-i"]).arg(small).args(["-c:s", "dvdsub", "-s:s", "720x576"]).arg(&dvd);
+    assert!(command.status().unwrap().success());
+
     let own = subtitle(1, "hdmv_pgs_subtitle");
     let external = Subtitle { file: Some(sup), ..subtitle(0, "hdmv_pgs_subtitle") };
-    let offer = Offer { subtitles: vec![own.clone(), external.clone()], ..Offer::default() };
+    let dvd = Subtitle { file: Some(dvd), ..subtitle(0, "dvd_subtitle") };
+    let lost = Subtitle { file: Some(directory.0.join("lost.sup")), ..subtitle(0, "hdmv_pgs_subtitle") };
+    let subtitles = vec![own.clone(), external.clone(), dvd.clone(), lost.clone()];
+    let offer = Offer { subtitles, ..Offer::default() };
     let media = Media { width: 1920, height: 800, ..media(&video, 24.0) };
     let share = Share::start_at(media, offer, LOCAL).unwrap();
     // The brightness of a pixel in the first picture of a segment.
@@ -693,13 +702,16 @@ fn picture_subtitles_are_burnt_in() {
         assert!(describe(&file).contains("1280x53"), "{}", describe(&file));
         decode(&file, "-frames:v 1 -f rawvideo -pix_fmt gray")[y * 1280 + x]
     };
-    for burnt in [own, external] {
+    let without = share.stream(Some(720), Some(&lost)).unwrap().replace("index.m3u8", "5.ts");
+    assert_eq!(get(&share, &without, "").status, 404);
+    for burnt in [own, external, dvd] {
         let url = share.stream(Some(720), Some(&burnt)).unwrap();
         // They have appeared 1.6 seconds before this segment, which is the first one of its process.
         assert!(pixel(&url, 5, 640, 484) > 200);
         assert!(pixel(&url, 5, 640, 440) < 50);
         assert!(pixel(&url, 5, 500, 484) < 50);
-        assert!(pixel(&url, 8, 640, 484) < 50);
+        // ffmpeg does not write when the ones for DVDs end.
+        assert!(pixel(&url, 8, 640, 484) < 50 || burnt.codec == "dvd_subtitle");
         assert!(pixel(&url, 3, 640, 484) < 50);
     }
     assert!(pixel(&share.stream(Some(720), None).unwrap(), 5, 640, 484) < 50);
@@ -782,4 +794,34 @@ fn pages_can_be_added() {
     page(&share);
     client.send("POST", "/remote", "Content-Length: 9999999\r\n");
     assert!(matches!(client.0.read(&mut [0; 100]), Ok(0) | Err(_)));
+}
+
+#[test]
+fn subtitles_end_with_their_file() {
+    let directory = Directory::new("reading");
+    let srt =
+        |name: &str, text: &str| directory.file(name, format!("1\n00:00:01,000 --> 00:00:02,000\n{text}\n").as_bytes());
+    let (first, second) = (srt("first.srt", "first"), srt("second.srt", "second"));
+    let film = |name: &str, subtitles: &Path| {
+        let path = directory.0.join(name);
+        let mut command = ffmpeg::command();
+        command.args(["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1280x720:d=2", "-i"]).arg(subtitles);
+        command.args(["-map", "0", "-map", "1", "-c:v", "rawvideo", "-c:s", "copy"]).arg(&path);
+        assert!(command.status().unwrap().success());
+        path
+    };
+    let (first, second) = (film("first.mkv", &first), film("second.mkv", &second));
+    let offer = Offer { subtitles: vec![subtitle(1, "subrip")], ..Offer::default() };
+    let share = Share::start_at(media(&first, 2.0), offer.clone(), LOCAL).unwrap();
+    for (film, text) in [(&second, "second"), (&first, "first"), (&second, "second")] {
+        // A viewer is still reading the subtitles of the last one, which are in the same stream.
+        let mut reading = Client::new(&share);
+        reading.send("GET", &share.subtitles(&offer.subtitles[0]), "");
+        assert_eq!(reading.receive_head().0, 200);
+        share.set_media(media(film, 2.0), offer.clone());
+        let body = get(&share, &share.subtitles(&offer.subtitles[0]), "").body;
+        assert!(String::from_utf8_lossy(&body).contains(&format!("\n{text}\n")), "{text}: {body:?}");
+    }
+    drop(share);
+    assert_eq!(processes(&directory.0), 0);
 }

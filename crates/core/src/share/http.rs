@@ -100,8 +100,9 @@ impl Server {
     /// Shares something else and ends everything that still belongs to the previous file.
     pub fn replace(&self, shared: Shared) {
         let previous = std::mem::replace(&mut *lock(&self.current), Arc::new(shared));
-        previous.stop();
+        // Stopping takes a moment, in which viewers of the new file may already come.
         self.disconnect();
+        previous.stop();
     }
 
     pub fn stop(&self) {
