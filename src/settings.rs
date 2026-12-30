@@ -21,7 +21,7 @@ use karfunkel_core::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::player::Player;
+use crate::{language::Language, player::Player};
 
 /// The mpv properties that are remembered once the user changes them in the app, in the order they are applied.
 const KEPT: &[&str] = &[
@@ -121,6 +121,7 @@ pub struct Settings {
     /// The window when it is neither maximized nor in fullscreen.
     pub window: Option<Bounds<Pixels>>,
     pub maximized: bool,
+    pub language: Language,
     pub quality: Quality,
     pub upscaling: Upscaling,
     pub interpolation: Interpolation,
@@ -147,6 +148,7 @@ impl Default for Settings {
         Self {
             window: None,
             maximized: false,
+            language: Language::System,
             quality: Quality::Standard,
             upscaling: Upscaling::default(),
             interpolation: Interpolation::Off,
@@ -487,6 +489,7 @@ mod tests {
         let mut settings = Settings {
             window: Some(Bounds::new(point(px(-1200.5), px(40.)), size(px(800.), px(450.25)))),
             maximized: true,
+            language: Language::German,
             quality: Quality::High,
             upscaling: Upscaling { upscaler: Upscaler::Fsrcnnx8, chroma: ChromaUpscaler::KrigBilateral, sharpen: 0.5 },
             even_loudness: true,

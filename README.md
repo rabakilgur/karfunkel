@@ -14,6 +14,7 @@ A small video player for Windows 11, built on [mpv](https://mpv.io). It plays wh
 - Optional smoother motion, with new frames that a neural network (RIFE) computes on a fast graphics card
 - Converting a file to another container, codec or resolution
 - Sharing the current file with browsers on your local network
+- In English and German, with a short explanation for every setting
 
 ## Download and run
 

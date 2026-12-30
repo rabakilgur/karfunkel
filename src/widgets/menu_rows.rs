@@ -1,12 +1,18 @@
 //! The rows a popover page is made of. The label doubles as the element's id, so it has to be unique on its page.
+//!
+//! Whatever is a setting takes a `tip`: one or two sentences for the tooltip, which say what it does and when one wants it.
 
 use gpui::{
     App, ClickEvent, Div, ElementId, FontWeight, Role, SharedString, Stateful, Toggled, Window, div, prelude::*, px,
     white,
 };
 
-use super::{Slider, controls::stepper, icon, switch};
-use crate::{icons, theme};
+use super::{Slider, controls::stepper, explained, icon, switch};
+use crate::{
+    icons,
+    language::{Text, tr},
+    theme,
+};
 
 fn row(label: SharedString, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Stateful<Div> {
     row_with_id(label.clone(), label, on_click)
@@ -45,11 +51,12 @@ fn check(selected: bool) -> Div {
 pub fn link_row(
     glyph: &'static str,
     label: impl Into<SharedString>,
+    tip: Text,
     value: impl Into<SharedString>,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let label = label.into();
-    row(label.clone(), on_click)
+    explained(row(label.clone(), on_click), tip)
         .child(icon(glyph, 16.))
         .child(div().flex_none().child(label))
         .child(div().flex_1().min_w_0().truncate().text_right().text_color(theme::muted()).child(value.into()))
@@ -94,12 +101,13 @@ pub fn hint_choice_row(
 pub fn toggle_row(
     glyph: &'static str,
     label: impl Into<SharedString>,
+    tip: Text,
     on: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> impl IntoElement {
     let label = label.into();
-    row(label.clone(), on_click)
+    explained(row(label.clone(), on_click), tip)
         .role(Role::MenuItemCheckBox)
         .aria_toggled(Toggled::from(on))
         .child(icon(glyph, 16.))
@@ -108,8 +116,14 @@ pub fn toggle_row(
 }
 
 /// A slider below its label and current value.
-pub fn slider_row(label: impl Into<SharedString>, value: impl Into<SharedString>, slider: Slider) -> impl IntoElement {
-    div()
+pub fn slider_row(
+    label: impl Into<SharedString>,
+    tip: Text,
+    value: impl Into<SharedString>,
+    slider: Slider,
+) -> impl IntoElement {
+    let label = label.into();
+    explained(div().id(label.clone()), tip)
         .flex_none()
         .px(px(14.))
         .pt(px(4.))
@@ -117,13 +131,7 @@ pub fn slider_row(label: impl Into<SharedString>, value: impl Into<SharedString>
         .flex()
         .flex_col()
         .gap(px(4.))
-        .child(
-            div()
-                .flex()
-                .justify_between()
-                .child(label.into())
-                .child(div().text_color(theme::muted()).child(value.into())),
-        )
+        .child(div().flex().justify_between().child(label).child(div().text_color(theme::muted()).child(value.into())))
         .child(slider.with_keyboard())
 }
 
@@ -131,6 +139,7 @@ pub fn slider_row(label: impl Into<SharedString>, value: impl Into<SharedString>
 pub fn icon_slider_row(
     glyph: &'static str,
     label: impl Into<SharedString>,
+    tip: Text,
     value: impl Into<SharedString>,
     slider: Slider,
 ) -> impl IntoElement {
@@ -139,18 +148,19 @@ pub fn icon_slider_row(
         .pl(px(14.))
         .flex()
         .child(icon(glyph, 16.).mt(px(6.)))
-        .child(div().flex_1().ml(px(-4.)).child(slider_row(label, value, slider)))
+        .child(div().flex_1().ml(px(-4.)).child(slider_row(label, tip, value, slider)))
 }
 
 /// Changes its value in steps. `on_step` gets -1 or 1, or `None` to start over.
 pub fn stepper_row(
     glyph: &'static str,
-    label: &'static str,
+    label: Text,
+    tip: Text,
     value: impl Into<SharedString>,
     changed: bool,
     on_step: impl Fn(Option<f64>, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    div()
+    explained(div().id(label), tip)
         .flex_none()
         .h(theme::ROW)
         .pl(px(14.))
@@ -169,18 +179,19 @@ pub fn action_row(
     label: impl Into<SharedString>,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    value_row(glyph, label, "", on_click)
+    value_row(glyph, label, tr(""), "", on_click)
 }
 
 /// Does something at once and shows what that led to.
 pub fn value_row(
     glyph: &'static str,
     label: impl Into<SharedString>,
+    tip: Text,
     value: impl Into<SharedString>,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let label = label.into();
-    row(label.clone(), on_click)
+    explained(row(label.clone(), on_click), tip)
         .child(icon(glyph, 16.))
         .child(div().flex_1().min_w_0().truncate().child(label))
         .child(div().flex_none().text_color(theme::muted()).child(value.into()))

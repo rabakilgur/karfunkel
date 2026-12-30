@@ -5,7 +5,7 @@
 //! ```ignore
 //! pub fn speed(menu: &mut Menu, _window: &mut Window, cx: &mut Context<Menu>) -> Page {
 //!     let speed = menu.player.state(cx).speed;
-//!     Page::new("Speed").row(choice_row("Normal", "", speed == 1., cx.listener(|menu, _, _, _| menu.player.set("speed", 1.))))
+//!     Page::new(tr("Speed")).row(choice_row(tr("Normal"), "", speed == 1., cx.listener(|menu, _, _, _| menu.player.set("speed", 1.))))
 //! }
 //! ```
 //!
@@ -19,6 +19,7 @@ use gpui::{
 };
 
 use crate::{
+    language::number,
     player::Player,
     theme,
     widgets::{Fade, back_row, panel, scroll_bar, separator},
@@ -301,7 +302,7 @@ fn delay(delay: f64, step: Option<f64>) -> f64 {
 }
 
 fn delay_text(delay: f64) -> String {
-    if delay == 0. { "0 s".into() } else { format!("{delay:+.1} s") }
+    if delay == 0. { "0 s".into() } else { number(format!("{delay:+.1} s")) }
 }
 
 /// Lets the user pick files and plays them.

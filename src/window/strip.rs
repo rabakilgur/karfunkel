@@ -8,6 +8,7 @@ use gpui::{
 
 use super::controls::time_text;
 use crate::{
+    language::number,
     theme,
     widgets::{Fade, panel},
 };
@@ -30,7 +31,7 @@ fn step(duration: f64) -> f64 {
 
 /// A time with tenths of a second.
 fn precise_text(seconds: f64) -> SharedString {
-    format!("{}.{}", time_text(seconds), (seconds.fract() * 10.) as u8).into()
+    number(format!("{}.{}", time_text(seconds), (seconds.fract() * 10.) as u8)).into()
 }
 
 pub struct Strip {

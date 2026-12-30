@@ -3,9 +3,10 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, Context, DisplayId, Entity, ExternalPaths, FocusHandle, MouseMoveEvent, Pixels, Point, Render, Size,
-    StyleRefinement, Task, TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowOptions, black,
-    canvas, div, linear_color_stop, linear_gradient, prelude::*, px, size,
+    App, Bounds, Context, DisplayId, Entity, ExternalPaths, FocusHandle, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, Render, Size, StyleRefinement, Task, TitlebarOptions, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowOptions, black, canvas, div, linear_color_stop, linear_gradient,
+    prelude::*, px, size,
 };
 use karfunkel_core::interpolation::Interpolation;
 use windows::Win32::{
@@ -14,11 +15,12 @@ use windows::Win32::{
 };
 
 use crate::{
+    language::tr,
     menus::{Anchor, Menu, Page, share, transcode},
     player::{Player, PlayerEvent},
     settings, startup, theme,
     video_layer::{SwapChain, VideoLayer},
-    widgets::{Blurs, Fade, pointer_inside, sheet::Sheet},
+    widgets::{Blurs, Fade, Pointer, pointer_inside, sheet::Sheet},
 };
 
 mod controls;
@@ -168,7 +170,7 @@ impl PlayerWindow {
             // Otherwise it would fail again with every video.
             PlayerEvent::NotSmooth(reason) => {
                 settings::smooth(&this.player, false, Interpolation::Off, cx);
-                toast::show(format!("Smooth motion is off: {reason}"), cx);
+                toast::show(tr("Smooth motion is off: {}").with(&[reason]), cx);
             }
             PlayerEvent::Finished => this.close(window, cx),
             PlayerEvent::Closing => this.leave(cx),
@@ -399,12 +401,24 @@ impl Render for PlayerWindow {
                     move |_, (), window, cx| {
                         // Movements count everywhere, also on what covers the video.
                         let moved = this.clone();
-                        window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                             if phase.capture() {
+                                cx.default_global::<Pointer>().moved(event.position);
                                 let _ = moved.update(cx, |this, cx| {
                                     this.hovered = true;
                                     this.show_controls(theme::HIDE_AFTER, window, cx);
                                 });
+                            }
+                        });
+                        window.on_mouse_event(|event: &MouseDownEvent, phase, _, cx| {
+                            if phase.capture() && event.button == MouseButton::Left {
+                                let pointer = cx.default_global::<Pointer>();
+                                (pointer.held, pointer.pressed) = (true, Some(event.position));
+                            }
+                        });
+                        window.on_mouse_event(|event: &MouseUpEvent, phase, _, cx| {
+                            if phase.capture() && event.button == MouseButton::Left {
+                                cx.default_global::<Pointer>().held = false;
                             }
                         });
                         let blurs = std::mem::take(&mut cx.default_global::<Blurs>().0);

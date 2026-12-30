@@ -5,6 +5,7 @@ use gpui::{Context, Window};
 use super::{Menu, Page, open_dialog, sections, settings, share, transcode};
 use crate::{
     icons,
+    language::{number, tr},
     player::{
         Player,
         state::{State, TrackKind},
@@ -18,10 +19,10 @@ const SPEEDS: [f64; 8] = [0.25, 0.5, 0.75, 1., 1.25, 1.5, 1.75, 2.];
 pub fn main(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {
     let state = menu.player.state(cx);
     let idle = state.idle;
-    let page = Page::new("Menu")
+    let page = Page::new(tr("Menu"))
         .row(action_row(
             icons::OPEN,
-            "Open file…",
+            tr("Open file…"),
             cx.listener(|menu, _, _, cx| {
                 open_dialog(&menu.player, cx);
                 menu.close(cx);
@@ -29,7 +30,7 @@ pub fn main(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {
         ))
         .row(action_row(
             icons::LINK,
-            "Open link from clipboard",
+            tr("Open link from clipboard"),
             cx.listener(|menu, _, _, cx| {
                 open_link(&menu.player, cx);
                 menu.close(cx);
@@ -40,7 +41,7 @@ pub fn main(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {
     } else {
         file_rows(menu, page, cx).row(separator()).row(action_row(
             icons::STATISTICS,
-            "Playback statistics",
+            tr("Playback statistics"),
             cx.listener(|menu, _, _, cx| {
                 menu.player.command(&["script-binding", "stats/display-stats-toggle"]);
                 menu.close(cx);
@@ -49,7 +50,7 @@ pub fn main(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {
     };
     page.row(action_row(
         icons::MENU,
-        "Settings",
+        tr("Settings"),
         cx.listener(|menu, _, window, cx| {
             menu.close(cx);
             settings::open(&menu.player, window, cx);
@@ -64,7 +65,7 @@ fn file_rows(menu: &Menu, page: Page, cx: &mut Context<Menu>) -> Page {
     let repeat = sections::repeat_name(state);
     let chapter = sections::current_chapter(state);
     let chapters = (!state.chapters.is_empty())
-        .then(|| format!("{} of {}", chapter.map_or(0, |chapter| chapter + 1), state.chapters.len()));
+        .then(|| tr("{} of {}").with(&[&chapter.map_or(0, |chapter| chapter + 1), &state.chapters.len()]));
     let videos = state.tracks.iter().filter(|track| track.kind == TrackKind::Video);
     let video = (videos.count() > 1).then(|| video_name(state));
     let editions = sections::edition_names(state);
@@ -72,27 +73,57 @@ fn file_rows(menu: &Menu, page: Page, cx: &mut Context<Menu>) -> Page {
     let edition = edition.filter(|_| editions.len() > 1);
 
     page.row(separator())
-        .row(link_row(icons::SPEED, "Playback speed", speed, cx.listener(|menu, _, _, cx| menu.push(self::speed, cx))))
+        .row(link_row(
+            icons::SPEED,
+            tr("Playback speed"),
+            tr("Plays the video slower or faster, for example to get through a lecture."),
+            speed,
+            cx.listener(|menu, _, _, cx| menu.push(self::speed, cx)),
+        ))
         .rows(chapters.map(|value| {
             let on_click = cx.listener(move |menu: &mut Menu, _, _, cx| {
                 menu.push(sections::chapters, cx);
                 menu.show_row(chapter.unwrap_or(0));
             });
-            link_row(icons::CHAPTERS, "Chapters", value, on_click)
+            link_row(
+                icons::CHAPTERS,
+                tr("Chapters"),
+                tr("The parts of this video. Choose one to jump to it."),
+                value,
+                on_click,
+            )
         }))
-        .row(link_row(icons::REPEAT, "Repeat", repeat, cx.listener(|menu, _, _, cx| menu.push(sections::repeat, cx))))
+        .row(link_row(
+            icons::REPEAT,
+            tr("Repeat"),
+            tr("Plays the file or a section of it again and again."),
+            repeat,
+            cx.listener(|menu, _, _, cx| menu.push(sections::repeat, cx)),
+        ))
         .rows(video.map(|value| {
             let on_click = cx.listener(|menu: &mut Menu, _, _, cx| menu.push(sections::video_tracks, cx));
-            link_row(icons::VIDEO, "Video track", value, on_click)
+            link_row(
+                icons::VIDEO,
+                tr("Video track"),
+                tr("This file has more than one picture, for example from another camera."),
+                value,
+                on_click,
+            )
         }))
         .rows(edition.map(|value| {
             let on_click = cx.listener(|menu: &mut Menu, _, _, cx| menu.push(sections::editions, cx));
-            link_row(icons::EDITION, "Edition", value, on_click)
+            link_row(
+                icons::EDITION,
+                tr("Edition"),
+                tr("This file has more than one version of the film, for example a longer one."),
+                value,
+                on_click,
+            )
         }))
         .row(separator())
         .row(action_row(
             icons::CAMERA,
-            "Take a screenshot",
+            tr("Take a screenshot"),
             cx.listener(|menu, _, _, cx| {
                 screenshot(&menu.player, cx);
                 menu.close(cx);
@@ -103,14 +134,14 @@ fn file_rows(menu: &Menu, page: Page, cx: &mut Context<Menu>) -> Page {
 }
 
 fn video_name(state: &State) -> String {
-    state.track(TrackKind::Video).map_or("Off".into(), |track| super::tracks::describe(track).0)
+    state.track(TrackKind::Video).map_or(tr("Off").into(), |track| super::tracks::describe(track).0)
 }
 
 fn open_link(player: &Player, cx: &mut Context<Menu>) {
     let text = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
     match link(&text) {
         Some(link) => player.open(vec![link.to_owned()], cx),
-        None => toast::show("There is no link in the clipboard", cx),
+        None => toast::show(tr("There is no link in the clipboard"), cx),
     }
 }
 
@@ -129,10 +160,10 @@ fn screenshot(player: &Player, cx: &mut Context<Menu>) {
     cx.spawn(async move |_, cx| {
         let result = taken.await;
         cx.update(|cx| match result {
-            Ok(()) => toast::info(format!("Screenshot saved in {folder}"), cx),
+            Ok(()) => toast::info(tr("Screenshot saved in {}").with(&[&folder]), cx),
             Err(error) => {
                 log::error!("{error:#}");
-                toast::show(format!("The screenshot could not be saved in {folder}"), cx);
+                toast::show(tr("The screenshot could not be saved in {}").with(&[&folder]), cx);
             }
         });
     })
@@ -142,22 +173,29 @@ fn screenshot(player: &Player, cx: &mut Context<Menu>) {
 pub fn speed(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {
     let speed = menu.player.state(cx).speed;
     let player = menu.player.clone();
-    let slider = Slider::new("Speed", (0.25, 4.), speed, 0.05, move |speed, _, _| player.set("speed", speed));
-    Page::new("Playback speed").row(slider_row("Custom", format!("{speed:.2}×"), slider)).rows(SPEEDS.map(|choice| {
-        choice_row(
-            speed_name(choice),
-            "",
-            (speed - choice).abs() < 0.001,
-            cx.listener(move |menu, _, _, cx| {
-                menu.player.set("speed", choice);
-                menu.back(cx);
-            }),
-        )
-    }))
+    let slider = Slider::new(tr("Speed"), (0.25, 4.), speed, 0.05, move |speed, _, _| player.set("speed", speed));
+    Page::new(tr("Playback speed"))
+        .row(slider_row(
+            tr("Custom"),
+            tr("Any speed from a quarter to four times the normal one."),
+            number(format!("{speed:.2}×")),
+            slider,
+        ))
+        .rows(SPEEDS.map(|choice| {
+            choice_row(
+                speed_name(choice),
+                "",
+                (speed - choice).abs() < 0.001,
+                cx.listener(move |menu, _, _, cx| {
+                    menu.player.set("speed", choice);
+                    menu.back(cx);
+                }),
+            )
+        }))
 }
 
 fn speed_name(speed: f64) -> String {
-    if speed == 1. { "Normal".into() } else { format!("{}×", (speed * 100.).round() / 100.) }
+    if speed == 1. { tr("Normal").into() } else { number(format!("{}×", (speed * 100.).round() / 100.)) }
 }
 
 #[cfg(test)]

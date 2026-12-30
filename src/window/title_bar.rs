@@ -4,11 +4,13 @@ use gpui::{AnyElement, Context, Div, Stateful, Window, WindowControlArea, div, p
 
 use super::{PlayerWindow, shade};
 use crate::{
-    icons, theme,
+    icons,
+    language::{Text, tr},
+    theme,
     widgets::{icon, pointer_inside},
 };
 
-fn caption_button(glyph: &'static str, label: &'static str, close: bool, window: &Window) -> Stateful<Div> {
+fn caption_button(glyph: &'static str, label: Text, close: bool, window: &Window) -> Stateful<Div> {
     let (hover, pressed) = if close {
         (theme::close_button(), theme::close_button().alpha(0.9))
     } else {
@@ -55,26 +57,27 @@ impl PlayerWindow {
                 .occlude()
                 .window_control_area(WindowControlArea::Drag)
                 .child(
-                    caption_button(if pinned { icons::PINNED } else { icons::PIN }, "Keep on top", false, window)
+                    caption_button(if pinned { icons::PINNED } else { icons::PIN }, tr("Keep on top"), false, window)
                         .aria_toggled(pinned.into())
                         .when(pinned, |button| button.text_color(theme::accent(cx)))
                         .on_click(cx.listener(move |this, _, _, _| this.player.set("ontop", !pinned))),
                 )
                 .child(
-                    caption_button(icons::MINIMIZE, "Minimize", false, window)
+                    caption_button(icons::MINIMIZE, tr("Minimize"), false, window)
                         .window_control_area(WindowControlArea::Min),
                 )
                 .child(
                     caption_button(
                         if maximized { icons::RESTORE } else { icons::MAXIMIZE },
-                        if maximized { "Restore" } else { "Maximize" },
+                        if maximized { tr("Restore") } else { tr("Maximize") },
                         false,
                         window,
                     )
                     .window_control_area(WindowControlArea::Max),
                 )
                 .child(
-                    caption_button(icons::CLOSE, "Close", true, window).window_control_area(WindowControlArea::Close),
+                    caption_button(icons::CLOSE, tr("Close"), true, window)
+                        .window_control_area(WindowControlArea::Close),
                 )
                 .into_any_element()
         };

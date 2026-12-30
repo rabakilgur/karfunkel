@@ -1,41 +1,44 @@
 //! How tracks are described.
 
-use crate::player::state::Track;
+use crate::{
+    language::{Text, tr},
+    player::state::Track,
+};
 
 /// Common languages: what mpv takes, the other codes files use, and the name.
-pub const LANGUAGES: &[(&str, &str, &str)] = &[
-    ("ar", "ara", "Arabic"),
-    ("bg", "bul", "Bulgarian"),
-    ("zh", "zho chi", "Chinese"),
-    ("hr", "hrv", "Croatian"),
-    ("cs", "ces cze", "Czech"),
-    ("da", "dan", "Danish"),
-    ("nl", "nld dut", "Dutch"),
-    ("en", "eng", "English"),
-    ("fi", "fin", "Finnish"),
-    ("fr", "fra fre", "French"),
-    ("de", "deu ger", "German"),
-    ("el", "ell gre", "Greek"),
-    ("he", "heb", "Hebrew"),
-    ("hi", "hin", "Hindi"),
-    ("hu", "hun", "Hungarian"),
-    ("id", "ind", "Indonesian"),
-    ("it", "ita", "Italian"),
-    ("ja", "jpn", "Japanese"),
-    ("ko", "kor", "Korean"),
-    ("no", "nor nob", "Norwegian"),
-    ("fa", "fas per", "Persian"),
-    ("pl", "pol", "Polish"),
-    ("pt", "por", "Portuguese"),
-    ("ro", "ron rum", "Romanian"),
-    ("ru", "rus", "Russian"),
-    ("sk", "slk slo", "Slovak"),
-    ("es", "spa", "Spanish"),
-    ("sv", "swe", "Swedish"),
-    ("th", "tha", "Thai"),
-    ("tr", "tur", "Turkish"),
-    ("uk", "ukr", "Ukrainian"),
-    ("vi", "vie", "Vietnamese"),
+pub const LANGUAGES: &[(&str, &str, Text)] = &[
+    ("ar", "ara", tr("Arabic")),
+    ("bg", "bul", tr("Bulgarian")),
+    ("zh", "zho chi", tr("Chinese")),
+    ("hr", "hrv", tr("Croatian")),
+    ("cs", "ces cze", tr("Czech")),
+    ("da", "dan", tr("Danish")),
+    ("nl", "nld dut", tr("Dutch")),
+    ("en", "eng", tr("English")),
+    ("fi", "fin", tr("Finnish")),
+    ("fr", "fra fre", tr("French")),
+    ("de", "deu ger", tr("German")),
+    ("el", "ell gre", tr("Greek")),
+    ("he", "heb", tr("Hebrew")),
+    ("hi", "hin", tr("Hindi")),
+    ("hu", "hun", tr("Hungarian")),
+    ("id", "ind", tr("Indonesian")),
+    ("it", "ita", tr("Italian")),
+    ("ja", "jpn", tr("Japanese")),
+    ("ko", "kor", tr("Korean")),
+    ("no", "nor nob", tr("Norwegian")),
+    ("fa", "fas per", tr("Persian")),
+    ("pl", "pol", tr("Polish")),
+    ("pt", "por", tr("Portuguese")),
+    ("ro", "ron rum", tr("Romanian")),
+    ("ru", "rus", tr("Russian")),
+    ("sk", "slk slo", tr("Slovak")),
+    ("es", "spa", tr("Spanish")),
+    ("sv", "swe", tr("Swedish")),
+    ("th", "tha", tr("Thai")),
+    ("tr", "tur", tr("Turkish")),
+    ("uk", "ukr", tr("Ukrainian")),
+    ("vi", "vie", tr("Vietnamese")),
 ];
 
 /// The name of a language tag such as `de`, `ger` or `pt-BR`.
@@ -45,7 +48,7 @@ pub fn language(tag: &str) -> Option<String> {
         return None;
     }
     let known = LANGUAGES.iter().find(|(short, long, _)| *short == code || long.split(' ').any(|long| long == code));
-    let name = known.map_or_else(|| code.to_uppercase(), |(_, _, name)| (*name).to_owned());
+    let name = known.map_or_else(|| code.to_uppercase(), |(_, _, name)| (*name).into());
     Some(region.map_or(name.clone(), |region| format!("{name} ({region})")))
 }
 
@@ -60,22 +63,22 @@ pub fn describe(track: &Track) -> (String, String) {
             title
         }
         (None, Some(language)) => language,
-        (None, None) => format!("Track {}", track.id),
+        (None, None) => tr("Track {}").with(&[&track.id]),
     };
     details.extend(track.channels.as_deref().and_then(channels));
     details.extend(track.codec.as_deref().map(codec));
     if track.external {
-        details.push("external".into());
+        details.push(tr("external").into());
     }
     (name, details.join(" · "))
 }
 
 fn channels(layout: &str) -> Option<String> {
     match layout.split('(').next()? {
-        "mono" | "unknown1" => Some("Mono".into()),
-        "stereo" | "unknown2" => Some("Stereo".into()),
+        "mono" | "unknown1" => Some(tr("Mono").into()),
+        "stereo" | "unknown2" => Some(tr("Stereo").into()),
         layout => match layout.strip_prefix("unknown") {
-            Some(count) => Some(format!("{count} channels")),
+            Some(count) => Some(tr("{} channels").with(&[&count])),
             None => (!layout.is_empty()).then(|| layout.to_owned()),
         },
     }
@@ -90,7 +93,7 @@ fn codec(name: &str) -> String {
         "vorbis" => "Vorbis",
         "subrip" => "SRT",
         "webvtt" => "WebVTT",
-        "mov_text" => "MP4 text",
+        "mov_text" => return tr("MP4 text").into(),
         "hdmv_pgs_subtitle" => "PGS",
         "dvd_subtitle" => "DVD",
         "dvb_subtitle" => "DVB",

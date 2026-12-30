@@ -6,6 +6,7 @@ use gpui::{App, AppContext as _, Context, Entity, EntityId, Global, SharedString
 use karfunkel_core::transcode::{AudioCodec, Container, Job, Options, Progress, Quality, VideoCodec};
 
 use crate::{
+    language::tr,
     player::{
         Player,
         state::{State, TrackKind},
@@ -163,10 +164,10 @@ fn time_left(fraction: f32, speed: f32, duration: f64) -> Option<String> {
     }
     let minutes = (duration * f64::from(1. - fraction) / f64::from(speed) / 60.).round() as u64;
     Some(match (minutes / 60, minutes % 60) {
-        (0, 0) => "Less than a minute left".into(),
-        (0, minutes) => format!("About {minutes} min left"),
-        (hours, 0) => format!("About {hours} h left"),
-        (hours, minutes) => format!("About {hours} h {minutes} min left"),
+        (0, 0) => tr("Less than a minute left").into(),
+        (0, minutes) => tr("About {} min left").with(&[&minutes]),
+        (hours, 0) => tr("About {} h left").with(&[&hours]),
+        (hours, minutes) => tr("About {} h {} min left").with(&[&hours, &minutes]),
     })
 }
 
@@ -356,8 +357,8 @@ impl Convert {
         }
         if self.view.is_none() {
             match &self.phase {
-                Phase::Done => toast::info(format!("Converted to {}", file_name(&self.output)), cx),
-                Phase::Failed(message) => toast::show(format!("The conversion failed: {message}"), cx),
+                Phase::Done => toast::info(tr("Converted to {}").with(&[&file_name(&self.output)]), cx),
+                Phase::Failed(message) => toast::show(tr("The conversion failed: {}").with(&[message]), cx),
                 _ => {}
             }
         }

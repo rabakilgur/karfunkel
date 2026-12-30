@@ -3,19 +3,23 @@
 use gpui::{Context, Window};
 
 use super::{Menu, Page};
-use crate::{settings, widgets::hint_choice_row};
+use crate::{
+    language::{Text, tr},
+    settings,
+    widgets::hint_choice_row,
+};
 
 /// A label, a hint and a value the way `mpv.conf` writes it.
-pub type Choice = (&'static str, &'static str, &'static str);
+pub type Choice = (Text, Text, &'static str);
 
 /// The label of a value, for the row that leads to the page.
-pub fn label(choices: &[Choice], value: &str) -> &'static str {
-    choices.iter().find(|(_, _, choice)| *choice == value).map_or("Custom", |(label, _, _)| label)
+pub fn label(choices: &[Choice], value: &str) -> Text {
+    choices.iter().find(|(_, _, choice)| *choice == value).map_or(tr("Custom"), |(label, _, _)| *label)
 }
 
 /// Stays open after a choice, so that it is easy to compare them.
 pub fn page(
-    title: &'static str,
+    title: Text,
     property: &'static str,
     choices: &'static [Choice],
 ) -> impl Fn(&mut Menu, &mut Window, &mut Context<Menu>) -> Page {

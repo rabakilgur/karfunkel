@@ -4,7 +4,9 @@ use gpui::{AnyElement, Context, FontWeight, div, prelude::*, px};
 
 use super::PlayerWindow;
 use crate::{
-    icons, menus, theme,
+    icons,
+    language::tr,
+    menus, theme,
     widgets::{icon, panel},
 };
 
@@ -19,12 +21,12 @@ impl PlayerWindow {
         centered()
             .gap(px(12.))
             .child(icon(icons::VIDEO, 40.).text_color(theme::muted().alpha(0.4)))
-            .child(div().text_size(px(15.)).text_color(theme::muted()).child("Drop a video here"))
+            .child(div().text_size(px(15.)).text_color(theme::muted()).child(tr("Drop a video here")))
             .child(
                 div()
                     .id("open-file")
                     .role(gpui::Role::Button)
-                    .aria_label("Open file")
+                    .aria_label(tr("Open file"))
                     .focusable()
                     .tab_stop(free)
                     .mt(px(4.))
@@ -42,7 +44,7 @@ impl PlayerWindow {
                     // A press on the button must not move the window.
                     .occlude()
                     .on_click(cx.listener(|this, _, _, cx| menus::open_dialog(&this.player, cx)))
-                    .child("Open file"),
+                    .child(tr("Open file")),
             )
             .into_any_element()
     }
@@ -74,6 +76,6 @@ impl PlayerWindow {
     }
 
     pub(super) fn buffering(&self, video: bool) -> AnyElement {
-        centered().child(panel(8., 1., video).px(px(14.)).py(px(8.)).child("Buffering…")).into_any_element()
+        centered().child(panel(8., 1., video).px(px(14.)).py(px(8.)).child(tr("Buffering…"))).into_any_element()
     }
 }

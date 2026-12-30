@@ -5,3 +5,5 @@ assets/shaders/** -text
 /vendor/** linguist-vendored
 /crates/core/src/share/hls.light.min.js linguist-vendored
 /assets/library-licenses.txt linguist-vendored
+# Every branch adds lines of its own to this table.
+/src/language/german.rs merge=union

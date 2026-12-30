@@ -9,7 +9,7 @@ use std::{
     thread,
 };
 
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::{Result, anyhow};
 use async_channel::{Receiver, Sender};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Task};
 use karfunkel_core::{
@@ -24,6 +24,7 @@ use windows::Win32::{
 };
 
 use crate::{
+    language::tr,
     settings::{self, Defaults, Settings},
     startup,
     video_layer::SwapChain,
@@ -467,21 +468,21 @@ fn is_over(start: &Node, duration: &Node) -> bool {
 /// Waits for mpv's events until it shuts down. The channel closes at the end, which quits the app.
 fn run(link: &Link, settings: &Settings, updates: &Sender<Update>) {
     let send = |update| drop(updates.try_send(update));
-    let mpv = match connect(settings).context("mpv could not start") {
+    let mpv = match connect(settings) {
         Ok((mpv, ignored, defaults)) => {
             send(Update::Defaults(defaults));
             if ignored {
                 send(Update::Event(PlayerEvent::Failed(
-                    "mpv can't start with your mpv.conf, so it was ignored".into(),
+                    tr("mpv can't start with your mpv.conf, so it was ignored").into(),
                 )));
             }
             Arc::new(mpv)
         }
         Err(error) => {
-            log::error!("{error:#}");
+            log::error!("mpv could not start: {error:#}");
             *link.connection() = Connection::Closed;
             send(Update::Property("idle-active".into(), true.into()));
-            send(Update::Event(PlayerEvent::Failed(format!("{error:#}"))));
+            send(Update::Event(PlayerEvent::Failed(tr("mpv could not start: {}").with(&[&format!("{error:#}")]))));
             // The window stays open with the message until the user closes it.
             loop {
                 thread::park();
@@ -587,7 +588,7 @@ fn run(link: &Link, settings: &Settings, updates: &Sender<Update>) {
                     Request::Command(vec!["stop".into()]).run(&mpv);
                 }
                 let name = Path::new(&path).file_name().map_or(path.clone().into(), |name| name.to_string_lossy());
-                send(Update::Event(PlayerEvent::Failed(format!("Can't play {name}: {reason}"))));
+                send(Update::Event(PlayerEvent::Failed(tr("Can't play {}: {}").with(&[&name, &reason]))));
             }
             Event::Log { level, prefix, text } => {
                 let text = text.trim();

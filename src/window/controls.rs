@@ -10,6 +10,7 @@ use gpui::{
 use super::{PlayerWindow, shade};
 use crate::{
     icons,
+    language::{Text, tr},
     menus::{self, Anchor, Menu, Page, share, transcode},
     theme,
     widgets::{Slider, badge, button, icon, icon_button, play_pause, pointer_inside},
@@ -32,9 +33,9 @@ impl PlayerWindow {
         let state = self.player.state(cx);
         let (ended, playing) = (state.ended, self.pulse.read(cx).playing());
         let label = match (ended, playing) {
-            (true, _) => "Play again",
-            (_, true) => "Pause",
-            _ => "Play",
+            (true, _) => tr("Play again"),
+            (_, true) => tr("Pause"),
+            _ => tr("Play"),
         };
         self.morph.animate_to(if playing { 1. } else { 0. }, MORPH);
         let pause = self.morph.value(window, cx);
@@ -92,7 +93,7 @@ impl PlayerWindow {
                             )
                             .when(playlist, |row| {
                                 row.child(
-                                    icon_button("next", icons::NEXT, "Next", window)
+                                    icon_button("next", icons::NEXT, tr("Next"), window)
                                         .tab_stop(free)
                                         .on_click(cx.listener(|this, _, _, _| this.player.command(&["playlist-next"]))),
                                 )
@@ -103,7 +104,7 @@ impl PlayerWindow {
                                     div()
                                         .id("time")
                                         .role(Role::Button)
-                                        .aria_label("Remaining time")
+                                        .aria_label(tr("Remaining time"))
                                         .aria_toggled(self.show_remaining.into())
                                         .focusable()
                                         .tab_stop(free)
@@ -123,15 +124,15 @@ impl PlayerWindow {
                                 )
                             })
                             .child(div().flex_1())
-                            .child(self.menu_button(4, icons::SUBTITLES, "Subtitles", menus::subtitles, window, cx))
-                            .child(self.menu_button(3, icons::AUDIO, "Audio", menus::audio, window, cx))
-                            .child(self.menu_button(2, icons::PICTURE, "Picture", menus::picture, window, cx))
+                            .child(self.menu_button(4, icons::SUBTITLES, tr("Subtitles"), menus::subtitles, window, cx))
+                            .child(self.menu_button(3, icons::AUDIO, tr("Audio"), menus::audio, window, cx))
+                            .child(self.menu_button(2, icons::PICTURE, tr("Picture"), menus::picture, window, cx))
                             .child(self.main_menu_button(GEAR, window, cx))
                             .child({
                                 let (glyph, label) = if fullscreen {
-                                    (icons::LEAVE_FULLSCREEN, "Leave fullscreen")
+                                    (icons::LEAVE_FULLSCREEN, tr("Leave fullscreen"))
                                 } else {
-                                    (icons::FULLSCREEN, "Fullscreen")
+                                    (icons::FULLSCREEN, tr("Fullscreen"))
                                 };
                                 icon_button("fullscreen", glyph, label, window).tab_stop(free).on_click(
                                     cx.listener(|this, _, _, _| this.player.command(&["cycle", "fullscreen"])),
@@ -148,7 +149,7 @@ impl PlayerWindow {
         let sharing = share::sharing(cx).read(cx).on();
         div()
             .relative()
-            .child(self.menu_button(index, icons::MENU, "Menu", menus::main, window, cx))
+            .child(self.menu_button(index, icons::MENU, tr("Menu"), menus::main, window, cx))
             .child(badge(progress, sharing, cx))
     }
 
@@ -170,7 +171,7 @@ impl PlayerWindow {
         &self,
         index: usize,
         glyph: &'static str,
-        label: &'static str,
+        label: Text,
         page: fn(&mut Menu, &mut Window, &mut Context<Menu>) -> Page,
         window: &Window,
         cx: &mut Context<Self>,
@@ -203,7 +204,7 @@ impl PlayerWindow {
         };
         let player = self.player.clone();
         let loudest = if state.number("volume-max") >= menus::BOOSTED { menus::BOOSTED } else { 100. };
-        let slider = Slider::new("Volume", (0., loudest), volume, 1., move |volume, _, _| {
+        let slider = Slider::new(tr("Volume"), (0., loudest), volume, 1., move |volume, _, _| {
             player.set("volume", volume);
             player.set("mute", false);
         });
@@ -217,7 +218,7 @@ impl PlayerWindow {
                 cx.notify();
             }))
             .child(
-                icon_button("mute", glyph, if state.muted { "Unmute" } else { "Mute" }, window)
+                icon_button("mute", glyph, if state.muted { tr("Unmute") } else { tr("Mute") }, window)
                     .tab_stop(!self.covered(cx))
                     .on_click(cx.listener(|this, _, _, _| this.player.command(&["cycle", "mute"]))),
             )

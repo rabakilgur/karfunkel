@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod icons;
+mod language;
 mod menus;
 mod player;
 mod settings;
@@ -21,6 +22,7 @@ fn main() {
     let _ = unsafe { CreateMutexW(None, false, w!(r"Local\Karfunkel is running")) };
     // libmpv takes about as long to load as the window takes to open, so both happen at once.
     let settings = settings::load();
+    language::choose(settings.language);
     let files = std::env::args_os().skip(1).map(|file| file.to_string_lossy().into_owned()).collect();
     let link = player::start(files, settings.clone());
     gpui_platform::application().run(move |cx| {

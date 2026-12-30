@@ -11,6 +11,7 @@ use karfunkel_core::thumbnails::{Thumbnail, Thumbnailer};
 use super::{controls::time_text, pulse::Pulse, strip::Strip};
 use crate::{
     icons,
+    language::tr,
     player::{
         Player,
         state::{State, TrackKind},
@@ -385,7 +386,7 @@ impl SeekBar {
         let area = drag_area("strip", 0., window, cx, move |_, phase, window, cx| {
             let _ = this.update(cx, |bar, cx| bar.drag_strip(phase, window, cx));
         });
-        let cancel = icon_button("cancel", icons::CLOSE, "Cancel", window)
+        let cancel = icon_button("cancel", icons::CLOSE, tr("Cancel"), window)
             .absolute()
             .top(px(8.))
             .right(px(8.))
@@ -511,7 +512,7 @@ impl Render for SeekBar {
         div()
             .id("seek-bar")
             .role(Role::Slider)
-            .aria_label("Position")
+            .aria_label(tr("Position"))
             .aria_numeric_value(time)
             .aria_max_numeric_value(duration.unwrap_or(0.))
             .h(theme::SEEK_BAR)

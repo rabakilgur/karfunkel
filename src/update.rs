@@ -12,7 +12,11 @@ use windows::{
     core::{HSTRING, w},
 };
 
-use crate::{player::Player, widgets::push_button};
+use crate::{
+    language::{Text, tr},
+    player::Player,
+    widgets::push_button,
+};
 
 /// The setup to start at the end.
 static SETUP: OnceLock<PathBuf> = OnceLock::new();
@@ -39,7 +43,7 @@ enum Phase {
     Downloading(Update),
     Closing,
     /// What to do about it, and the update if it was found.
-    Failed(&'static str, Option<Update>),
+    Failed(Text, Option<Update>),
 }
 
 pub fn init(cx: &mut App) {
@@ -54,7 +58,7 @@ pub fn finish() {
     let args = ["/SILENT", "/NORESTART"];
     if let Err(error) = Command::new(setup).args(args).current_dir(std::env::temp_dir()).spawn() {
         log::error!("{}: {error}", setup.display());
-        let text = HSTRING::from(format!("The update could not start: {error}\n\n{RELEASES} has the setup."));
+        let text = HSTRING::from(tr("The update could not start: {}\n\n{} has the setup.").with(&[&error, &RELEASES]));
         // SAFETY: both texts outlive the call, and there is no window left to belong to.
         unsafe { MessageBoxW(None, &text, w!("Karfunkel"), MB_ICONERROR) };
     }
@@ -82,7 +86,7 @@ impl Updates {
                 Ok(None) => Phase::Newest,
                 Err(error) => {
                     log::warn!("update: {error:#}");
-                    Phase::Failed("Could not look for a newer version.", None)
+                    Phase::Failed(tr("Could not look for a newer version."), None)
                 }
             };
             let _ = updates.update(cx, |updates, cx| updates.enter(phase, cx));
@@ -109,7 +113,7 @@ impl Updates {
             let phase = match downloading.await {
                 // The setup ends the app in every window.
                 Ok(_) if transcode::converting() => {
-                    Phase::Failed("A file is still being converted. Try again when it is done.", Some(update))
+                    Phase::Failed(tr("A file is still being converted. Try again when it is done."), Some(update))
                 }
                 Ok(setup) => {
                     let _ = SETUP.set(setup);
@@ -117,7 +121,7 @@ impl Updates {
                 }
                 Err(error) => {
                     log::warn!("update: {error:#}");
-                    Phase::Failed("The download did not work.", Some(update))
+                    Phase::Failed(tr("The download did not work."), Some(update))
                 }
             };
             let _ = updates.update(cx, |updates, cx| {
@@ -137,18 +141,18 @@ impl Updates {
     /// What the settings say about updates, and the button for the next step.
     pub fn describe(&self, player: &Player, cx: &App) -> (String, AnyElement) {
         let hint = match &self.phase {
-            Phase::Looking => "Looking for a newer version…".into(),
-            Phase::Newest => "This is the newest version".into(),
-            Phase::Found(update) => format!("Version {} is available", update.version),
-            Phase::Downloading(update) => format!("Downloading… {:.0} %", update.progress() * 100.),
-            Phase::Closing => "Installing…".into(),
+            Phase::Looking => tr("Looking for a newer version…").into(),
+            Phase::Newest => tr("This is the newest version").into(),
+            Phase::Found(update) => tr("Version {} is available").with(&[&update.version]),
+            Phase::Downloading(update) => tr("Downloading… {} %").with(&[&(update.progress() * 100.).round()]),
+            Phase::Closing => tr("Installing…").into(),
             Phase::Failed(message, _) => (*message).into(),
         };
         let button = match self.phase.clone() {
             Phase::Found(update) | Phase::Failed(_, Some(update)) => {
                 let player = player.clone();
                 let installed = update::installed();
-                let label = format!("{} {}", if installed { "Update to" } else { "Get" }, update.version);
+                let label = if installed { tr("Update to {}") } else { tr("Get {}") }.with(&[&update.version]);
                 push_button(label, true, cx).on_click(move |_, _, cx| {
                     if !installed {
                         return cx.open_url(&format!("{RELEASES}/latest"));
@@ -156,9 +160,8 @@ impl Updates {
                     updates(cx).clone().update(cx, |updates, cx| updates.install(update.clone(), player.clone(), cx));
                 })
             }
-            Phase::Failed(_, None) => {
-                push_button("Try again", false, cx).on_click(|_, _, cx| updates(cx).clone().update(cx, Updates::look))
-            }
+            Phase::Failed(_, None) => push_button(tr("Try again"), false, cx)
+                .on_click(|_, _, cx| updates(cx).clone().update(cx, Updates::look)),
             _ => return (hint, div().into_any_element()),
         };
         (hint, button.into_any_element())

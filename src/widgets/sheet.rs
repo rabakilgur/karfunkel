@@ -2,18 +2,23 @@
 //!
 //! ```ignore
 //! let view = cx.new(|_| Convert::new(player));
-//! sheet::open("Convert", px(420.), None, view, window, cx);
+//! sheet::open(tr("Convert"), px(420.), None, view, window, cx);
 //! ```
 //!
 //! The sheet draws the title and a close button and scrolls the view below them when there is no room. Escape, the button or a click outside closes it and drops the view, so work that has to go on belongs elsewhere.
 
 use gpui::{
-    AnyView, App, Context, Entity, FocusHandle, FontWeight, Global, KeyDownEvent, Pixels, Render, ScrollHandle,
-    SharedString, Window, black, div, prelude::*, px, white,
+    AnyView, App, Context, Entity, FocusHandle, FontWeight, Global, KeyDownEvent, Pixels, Render, ScrollHandle, Window,
+    black, div, prelude::*, px, white,
 };
 
 use super::{Fade, icon_button, panel, scroll_bar};
-use crate::{icons, player::Player, theme};
+use crate::{
+    icons,
+    language::{Text, tr},
+    player::Player,
+    theme,
+};
 
 /// Space between a sheet and the window's edges.
 const MARGIN: Pixels = px(8.);
@@ -28,7 +33,7 @@ pub struct Sheet {
 }
 
 struct Content {
-    title: SharedString,
+    title: Text,
     width: Pixels,
     height: Option<Pixels>,
     view: AnyView,
@@ -40,14 +45,14 @@ impl Global for Current {}
 
 /// Shows `view` in a sheet, in place of an open one. Without a `height`, the sheet is as high as its content. Both sizes are upper limits.
 pub fn open(
-    title: impl Into<SharedString>,
+    title: Text,
     width: Pixels,
     height: Option<Pixels>,
     view: impl Into<AnyView>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let content = Content { title: title.into(), width, height, view: view.into() };
+    let content = Content { title, width, height, view: view.into() };
     let sheet = cx.global::<Current>().0.clone();
     sheet.update(cx, |sheet, cx| {
         sheet.content = Some(content);
@@ -129,16 +134,10 @@ impl Render for Sheet {
             .flex()
             .items_center()
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(white())
-                    .child(title.clone()),
+                div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(white()).child(*title),
             )
             .child(
-                icon_button("close-sheet", icons::CLOSE, "Close", window)
+                icon_button("close-sheet", icons::CLOSE, tr("Close"), window)
                     // Comes after what the sheet is for.
                     .tab_index(1)
                     .on_click(|_, _, cx| close(cx)),

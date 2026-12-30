@@ -6,6 +6,7 @@ use gpui::{Context, FontWeight, Render, TextAlign, Window, canvas, point, prelud
 
 use super::pulse::{APPEARED, DURATION, FADES, RADIUS, flash};
 use crate::{
+    language::number,
     player::state::Step,
     widgets::{arrows, round_arrow},
 };
@@ -47,7 +48,7 @@ impl Series {
     fn label(&self) -> String {
         let unit = self.step.unit;
         let distance = (self.distance() * 100.).round() / 100.;
-        if unit.is_empty() { String::new() } else { format!("{distance:+}{unit}").replace('-', "−") }
+        if unit.is_empty() { String::new() } else { number(format!("{distance:+}{unit}")).replace('-', "−") }
     }
 }
 

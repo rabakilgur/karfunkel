@@ -11,9 +11,10 @@ use karfunkel_core::transcode::{Container, Quality};
 use super::{Choices, Convert, Phase, converter, file_name, time_left};
 use crate::{
     icons,
+    language::{Text, number, tr},
     menus::Menu,
     theme,
-    widgets::{action_row, icon, link_row, progress_bar, push_button, segments, sheet, switch},
+    widgets::{action_row, explained, icon, link_row, progress_bar, push_button, segments, sheet, switch},
     window::toast,
 };
 
@@ -40,7 +41,7 @@ pub fn show(window: &mut Window, cx: &mut App) {
         View(convert.clone())
     });
     convert.update(cx, |convert, _| convert.view = Some(view.entity_id()));
-    sheet::open("Convert", px(420.), None, view, window, cx);
+    sheet::open(tr("Convert"), px(420.), None, view, window, cx);
 }
 
 /// The row in the gear menu. Without a file, it is only there while there is something to see.
@@ -49,22 +50,22 @@ pub fn menu_row(menu: &Menu, cx: &mut Context<Menu>) -> Option<AnyElement> {
         Phase::Choosing if menu.player.state(cx).idle => return None,
         Phase::Choosing => String::new(),
         Phase::Running { fraction, .. } => percent(*fraction),
-        Phase::Done => "Done".into(),
-        Phase::Failed(_) => "Failed".into(),
+        Phase::Done => tr("Done").into(),
+        Phase::Failed(_) => tr("Failed").into(),
     };
     let open = cx.listener(|menu, _, window, cx| {
         let (convert, player) = (converter(cx).clone(), menu.player.clone());
         if convert.update(cx, |convert, cx| convert.prepare(&player, cx)) {
             show(window, cx);
         } else {
-            toast::show("Only files on this computer can be converted", cx);
+            toast::show(tr("Only files on this computer can be converted"), cx);
         }
         menu.close(cx);
     });
     Some(if value.is_empty() {
-        action_row(icons::CONVERT, "Convert…", open).into_any_element()
+        action_row(icons::CONVERT, tr("Convert…"), open).into_any_element()
     } else {
-        link_row(icons::CONVERT, "Convert…", value, open).into_any_element()
+        link_row(icons::CONVERT, tr("Convert…"), tr(""), value, open).into_any_element()
     })
 }
 
@@ -73,9 +74,8 @@ fn percent(fraction: f32) -> String {
 }
 
 /// `enabled` is false for what has no effect with the other choices.
-fn row(label: &'static str, enabled: bool, control: impl IntoElement) -> Stateful<Div> {
-    div()
-        .id(label)
+fn row(label: Text, tip: Text, enabled: bool, control: impl IntoElement) -> Stateful<Div> {
+    explained(div().id(label), tip)
         .min_h(px(30.))
         .flex()
         .items_center()
@@ -87,7 +87,8 @@ fn row(label: &'static str, enabled: bool, control: impl IntoElement) -> Statefu
 
 /// A row that changes one of the choices.
 fn choice<T: Copy + PartialEq + 'static>(
-    label: &'static str,
+    label: Text,
+    tip: Text,
     enabled: bool,
     values: impl IntoIterator<Item = (T, impl Into<SharedString>)>,
     current: T,
@@ -100,7 +101,7 @@ fn choice<T: Copy + PartialEq + 'static>(
             let _ = this.update(cx, |this, cx| this.choose(|choices| change(choices, value), cx));
         }
     });
-    row(label, enabled, control)
+    row(label, tip, enabled, control)
 }
 
 fn heading(glyph: &'static str, text: impl Into<SharedString>) -> Div {
@@ -143,19 +144,44 @@ impl Convert {
         let choices = self.choices;
         let hardware = choices.takes_hardware();
         let containers = Container::ALL.map(|container| (container, container.label()));
-        let video = choices.container.video_codecs().iter().map(|codec| (*codec, codec.label()));
-        let audio = choices.container.audio_codecs().iter().map(|codec| (*codec, codec.label()));
-        let qualities = Quality::ALL.map(|quality| (quality, quality.label()));
+        let video = choices.container.video_codecs().iter().map(|codec| (*codec, tr(codec.label())));
+        let audio = choices.container.audio_codecs().iter().map(|codec| (*codec, tr(codec.label())));
+        let qualities = Quality::ALL.map(|quality| (quality, tr(quality.label())));
         let heights = self.source.heights().map(|height| (Some(height), format!("{height}p")));
-        let heights = std::iter::once((None, "Original".into())).chain(heights);
+        let heights = std::iter::once((None, tr("Original").into())).chain(heights);
         page()
-            .child(choice("Format", true, containers, choices.container, Choices::set_container, cx))
-            .when(self.source.height.is_some(), |form| {
-                form.child(choice("Video", true, video, choices.video, |choices, codec| choices.video = codec, cx))
-            })
-            .child(choice("Audio", true, audio, choices.audio, |choices, codec| choices.audio = codec, cx))
             .child(choice(
-                "Quality",
+                tr("Format"),
+                tr("The kind of file. MP4 plays nearly everywhere, MKV can hold everything."),
+                true,
+                containers,
+                choices.container,
+                Choices::set_container,
+                cx,
+            ))
+            .when(self.source.height.is_some(), |form| {
+                form.child(choice(
+                    tr("Video"),
+                    tr("How the picture is stored. Copy keeps it as it is, which is fastest. H.265 and AV1 make smaller files than H.264, but old devices can't play them."),
+                    true,
+                    video,
+                    choices.video,
+                    |choices, codec| choices.video = codec,
+                    cx,
+                ))
+            })
+            .child(choice(
+                tr("Audio"),
+                tr("How the sound is stored. Copy keeps it as it is."),
+                true,
+                audio,
+                choices.audio,
+                |choices, codec| choices.audio = codec,
+                cx,
+            ))
+            .child(choice(
+                tr("Quality"),
+                tr("Better quality makes a larger file. With Balanced, a difference is hard to see."),
                 choices.takes_quality(),
                 qualities,
                 choices.quality,
@@ -164,7 +190,8 @@ impl Convert {
             ))
             .when(self.source.height.is_some(), |form| {
                 form.child(choice(
-                    "Resolution",
+                    tr("Resolution"),
+                    tr("Makes the picture smaller, which saves space."),
                     choices.encodes_video(),
                     heights,
                     choices.max_height,
@@ -172,9 +199,14 @@ impl Convert {
                     cx,
                 ))
                 .child(
-                    row("Use the graphics card", hardware, switch("knob", choices.hardware && hardware, cx))
+                    row(
+                        tr("Use the graphics card"),
+                        tr("Converts much faster. The file gets a little larger for the same quality."),
+                        hardware,
+                        switch("knob", choices.hardware && hardware, cx),
+                    )
                         .role(Role::Switch)
-                        .aria_label("Use the graphics card")
+                        .aria_label(tr("Use the graphics card"))
                         .aria_toggled(Toggled::from(choices.hardware && hardware))
                         .when(hardware, |row| {
                             row.focusable()
@@ -189,7 +221,7 @@ impl Convert {
             })
             .child(self.output_row(cx))
             .child(
-                footer().child(push_button("Convert", true, cx).on_click(cx.listener(|this, _, _, cx| this.start(cx)))),
+                footer().child(push_button(tr("Convert"), true, cx).on_click(cx.listener(|this, _, _, cx| this.start(cx)))),
             )
             .into_any_element()
     }
@@ -201,39 +233,42 @@ impl Convert {
             .items_center()
             .gap(px(12.))
             .child(div().flex_1().min_w_0().child(name(&self.output)).child(folder(&self.folder)))
-            .child(push_button("Change…", false, cx).on_click(cx.listener(|this, _, _, cx| this.change_name(cx))))
+            .child(push_button(tr("Change…"), false, cx).on_click(cx.listener(|this, _, _, cx| this.change_name(cx))))
     }
 
     fn running(&self, fraction: f32, speed: f32, cancelling: bool, cx: &mut Context<Self>) -> AnyElement {
+        let pace = number(format!("{speed:.1}"));
         let details = match time_left(fraction, speed, self.source.duration) {
-            _ if cancelling => "Cancelling…".into(),
-            Some(left) => format!("{left}, {speed:.1}× speed"),
-            None if speed > 0. => format!("{speed:.1}× speed"),
-            None => "Starting…".into(),
+            _ if cancelling => tr("Cancelling…").into(),
+            Some(left) => tr("{}, {}× speed").with(&[&left, &pace]),
+            None if speed > 0. => tr("{}× speed").with(&[&pace]),
+            None => tr("Starting…").into(),
         };
         page()
             .child(name(&self.output))
             .child(progress_bar(fraction, cx))
             .child(div().flex().justify_between().child(quiet(percent(fraction))).child(quiet(details)))
             .child(
-                footer()
-                    .child(push_button("Cancel", false, cx).on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))),
+                footer().child(
+                    push_button(tr("Cancel"), false, cx).on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
+                ),
             )
             .into_any_element()
     }
 
     fn question(&self, cx: &mut Context<Self>) -> AnyElement {
         page()
-            .child(div().child("Stop converting and close?"))
-            .child(div().text_color(theme::muted()).child("What has been converted so far will be deleted."))
+            .child(div().child(tr("Stop converting and close?")))
+            .child(div().text_color(theme::muted()).child(tr("What has been converted so far will be deleted.")))
             .child(
                 footer()
-                    .child(push_button("Keep converting", false, cx).on_click(cx.listener(|this, _, _, cx| {
+                    .child(push_button(tr("Keep converting"), false, cx).on_click(cx.listener(|this, _, _, cx| {
                         this.asking = false;
                         cx.notify();
                     })))
                     .child(
-                        push_button("Stop and close", true, cx).on_click(cx.listener(|_, _, _, cx| cx.emit(CloseApp))),
+                        push_button(tr("Stop and close"), true, cx)
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(CloseApp))),
                     ),
             )
             .into_any_element()
@@ -241,14 +276,14 @@ impl Convert {
 
     fn done(&self, cx: &mut Context<Self>) -> AnyElement {
         page()
-            .child(heading(icons::CHECK, "Converted"))
+            .child(heading(icons::CHECK, tr("Converted")))
             .child(div().child(name(&self.output)).child(folder(self.output.parent().unwrap_or(&self.folder))))
             .child(
                 footer()
-                    .child(push_button("Close", false, cx).on_click(cx.listener(|_, _, _, cx| {
+                    .child(push_button(tr("Close"), false, cx).on_click(cx.listener(|_, _, _, cx| {
                         sheet::close(cx);
                     })))
-                    .child(push_button("Show in folder", true, cx).on_click(cx.listener(|this, _, _, cx| {
+                    .child(push_button(tr("Show in folder"), true, cx).on_click(cx.listener(|this, _, _, cx| {
                         cx.reveal_path(&this.output);
                         sheet::close(cx);
                     }))),
@@ -258,9 +293,9 @@ impl Convert {
 
     fn failed(&self, message: SharedString, cx: &mut Context<Self>) -> AnyElement {
         page()
-            .child(heading(icons::WARNING, "The conversion failed"))
+            .child(heading(icons::WARNING, tr("The conversion failed")))
             .child(div().child(message))
-            .child(footer().child(push_button("Back", true, cx).on_click(cx.listener(|this, _, _, cx| {
+            .child(footer().child(push_button(tr("Back"), true, cx).on_click(cx.listener(|this, _, _, cx| {
                 this.phase = Phase::Choosing;
                 this.find_name(cx);
                 cx.notify();

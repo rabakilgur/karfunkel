@@ -6,6 +6,7 @@ use gpui::{Context, Window, div, prelude::*, px};
 
 use super::{Menu, Page};
 use crate::{
+    language::{Text, tr},
     settings::{self, BANDS, MAX_GAIN},
     widgets::{GainSlider, segments},
 };
@@ -13,11 +14,11 @@ use crate::{
 type Gains = [f64; BANDS.len()];
 
 const NAMES: [&str; BANDS.len()] = ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"];
-const PRESETS: [(&str, Gains); 4] = [
-    ("Flat", [0.; BANDS.len()]),
-    ("Bass", [6., 5., 4., 2., 0., 0., 0., 0., 0., 0.]),
-    ("Voice", [-4., -3., -1., 0., 2., 4., 4., 3., 1., 0.]),
-    ("Treble", [0., 0., 0., 0., 0., 1., 2., 4., 5., 6.]),
+const PRESETS: [(Text, Gains); 4] = [
+    (tr("Flat"), [0.; BANDS.len()]),
+    (tr("Bass"), [6., 5., 4., 2., 0., 0., 0., 0., 0., 0.]),
+    (tr("Voice"), [-4., -3., -1., 0., 2., 4., 4., 3., 1., 0.]),
+    (tr("Treble"), [0., 0., 0., 0., 0., 1., 2., 4., 5., 6.]),
 ];
 /// How long the sliders have to rest before the filter is set up anew.
 const SETTLED: Duration = Duration::from_millis(300);
@@ -26,8 +27,8 @@ fn preset(gains: &Gains) -> Option<usize> {
     PRESETS.iter().position(|(_, preset)| preset == gains)
 }
 
-pub fn preset_name(gains: &Gains) -> &'static str {
-    preset(gains).map_or("Custom", |preset| PRESETS[preset].0)
+pub fn preset_name(gains: &Gains) -> Text {
+    preset(gains).map_or(tr("Custom"), |preset| PRESETS[preset].0)
 }
 
 pub fn equalizer(_: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {
@@ -46,7 +47,7 @@ pub fn equalizer(_: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {
             let _ = menu.update(cx, |menu, cx| set_gain(menu, band, gain, cx));
         })
     });
-    Page::new("Equalizer")
+    Page::new(tr("Equalizer"))
         .row(div().flex_none().px(px(10.)).pt(px(4.)).pb(px(8.)).flex().justify_center().child(presets))
         .row(div().flex_none().px(px(8.)).pb(px(6.)).flex().children(bands))
 }

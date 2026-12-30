@@ -15,6 +15,7 @@ use karfunkel_core::share::{Media, Share};
 use super::{Menu, Page};
 use crate::{
     icons,
+    language::{Text, tr},
     player::{
         Player,
         state::{State, TrackKind},
@@ -245,7 +246,7 @@ impl Sharing {
             return;
         }
         if !self.player.state(cx).idle {
-            toast::show("Sharing has stopped. Only files on this computer can be shared.", cx);
+            toast::show(tr("Sharing has stopped. Only files on this computer can be shared."), cx);
         }
         drop(share);
         self.stop(cx);
@@ -266,10 +267,11 @@ impl Sharing {
 
 /// The row in the gear menu.
 pub fn menu_row(cx: &mut Context<Menu>) -> AnyElement {
-    let value = if sharing(cx).read(cx).on() { "On" } else { "Off" };
+    let value = if sharing(cx).read(cx).on() { tr("On") } else { tr("Off") };
     link_row(
         icons::SHARE,
-        "Share on the network",
+        tr("Share on the network"),
+        tr("Lets phones, TVs and other computers in your network watch this file in their browser."),
         value,
         cx.listener(|menu, _, _, cx| {
             sharing(cx).clone().update(cx, Sharing::refresh);
@@ -280,10 +282,10 @@ pub fn menu_row(cx: &mut Context<Menu>) -> AnyElement {
 }
 
 fn page(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {
-    let page = Page::new("Share on the network");
+    let page = Page::new(tr("Share on the network"));
     let sharing = sharing(cx).clone();
     let Some(media) = media(menu.player.state(cx)) else {
-        return page.row(note_row("Only files on this computer can be shared."));
+        return page.row(note_row(tr("Only files on this computer can be shared.")));
     };
     let this = sharing.read(cx);
     let on = this.on();
@@ -295,15 +297,22 @@ fn page(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {
         }
     };
     let page = page
-        .row(toggle_row(icons::SHARE, "Share this file", on, toggle, cx))
-        .row(note_row("Anyone on your network can watch this file while sharing is on."));
+        .row(toggle_row(
+            icons::SHARE,
+            tr("Share this file"),
+            tr("Switches the address on or off under which other devices find the file. Sharing ends when Karfunkel closes."),
+            on,
+            toggle,
+            cx,
+        ))
+        .row(note_row(tr("Anyone on your network can watch this file while sharing is on.")));
     match &this.status {
         Status::Off | Status::Starting => page,
         Status::Failed(message) => {
             let other = other_port(this.port);
             page.row(problem(message.clone())).row(action_row(
                 icons::REPLAY,
-                format!("Use port {other} instead"),
+                tr("Use port {} instead").with(&[&other]),
                 move |_, _, cx| {
                     settings::update(cx, |settings| settings.port = other);
                     sharing.update(cx, |this, cx| this.start(other, cx));
@@ -312,11 +321,11 @@ fn page(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {
         }
         Status::On { urls, .. } => {
             let Some((first, others)) = urls.split_first() else {
-                return page.row(problem("This computer is not connected to a network."));
+                return page.row(problem(tr("This computer is not connected to a network.")));
             };
             let url = first.clone();
             let (glyph, label) =
-                if this.copied.is_some() { (icons::CHECK, "Copied") } else { (icons::COPY, "Copy address") };
+                if this.copied.is_some() { (icons::CHECK, tr("Copied")) } else { (icons::COPY, tr("Copy address")) };
             page.row(
                 div()
                     .flex_none()
@@ -333,7 +342,7 @@ fn page(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {
                             .whitespace_nowrap()
                             .child(shown(first)),
                     )
-                    .children(others.iter().map(|url| small(format!("or {}", shown(url)))))
+                    .children(others.iter().map(|url| small(tr("or {}").with(&[&shown(url)]))))
                     .children(hint(&media).map(small)),
             )
             .row(action_row(glyph, label, move |_, _, cx| {
@@ -353,12 +362,12 @@ fn small(text: impl Into<SharedString>) -> impl IntoElement {
 }
 
 /// What to know about how browsers play it.
-fn hint(media: &Media) -> Option<&'static str> {
+fn hint(media: &Media) -> Option<Text> {
     match (media.plays_in_browsers(), media.duration > 0.) {
         (true, _) => None,
-        (false, true) => Some("Converted live for browsers"),
+        (false, true) => Some(tr("Converted live for browsers")),
         // The live version needs to know where it ends.
-        (false, false) => Some("Browsers can't play this file, but players such as VLC can"),
+        (false, false) => Some(tr("Browsers can't play this file, but players such as VLC can")),
     }
 }
 
@@ -495,8 +504,8 @@ mod tests {
             ..Media::default()
         };
         assert_eq!(hint(&media("mov,mp4", 0.)), None);
-        assert_eq!(hint(&media("mpegts", 5.)), Some("Converted live for browsers"));
-        assert!(hint(&media("mpegts", 0.)).unwrap().contains("VLC"));
+        assert_eq!(hint(&media("mpegts", 5.)), Some(tr("Converted live for browsers")));
+        assert!(hint(&media("mpegts", 0.)).unwrap().get().contains("VLC"));
     }
 
     #[test]

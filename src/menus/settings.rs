@@ -6,6 +6,7 @@ use gpui::{
 
 use crate::{
     icons,
+    language::{Text, tr},
     player::Player,
     theme,
     update::{Updates, updates},
@@ -25,13 +26,14 @@ pub fn open(player: &Player, window: &mut Window, cx: &mut App) {
         let updates = updates(cx).clone();
         cx.observe(&updates, |_, _, cx| cx.notify()).detach();
         updates.update(cx, Updates::look);
-        SettingsPanel { player, category: Category::Playback, choosing: None, scroll: ScrollHandle::new() }
+        SettingsPanel { player, category: Category::General, choosing: None, scroll: ScrollHandle::new() }
     });
-    sheet::open("Settings", px(640.), Some(px(480.)), panel, window, cx);
+    sheet::open(tr("Settings"), px(640.), Some(px(480.)), panel, window, cx);
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Category {
+    General,
     Playback,
     Video,
     Audio,
@@ -40,20 +42,21 @@ enum Category {
     About,
 }
 
-const CATEGORIES: [(Category, &str, &str); 6] = [
-    (Category::Playback, icons::PLAY_OUTLINE, "Playback"),
-    (Category::Video, icons::VIDEO, "Video"),
-    (Category::Audio, icons::BOOST, "Audio"),
-    (Category::Subtitles, icons::SUBTITLES, "Subtitles"),
-    (Category::Sharing, icons::SHARE, "Sharing"),
-    (Category::About, icons::INFO, "About"),
+const CATEGORIES: [(Category, &str, Text); 7] = [
+    (Category::General, icons::MENU, tr("General")),
+    (Category::Playback, icons::PLAY_OUTLINE, tr("Playback")),
+    (Category::Video, icons::VIDEO, tr("Video")),
+    (Category::Audio, icons::BOOST, tr("Audio")),
+    (Category::Subtitles, icons::SUBTITLES, tr("Subtitles")),
+    (Category::Sharing, icons::SHARE, tr("Sharing")),
+    (Category::About, icons::INFO, tr("About")),
 ];
 
 struct SettingsPanel {
     player: Player,
     category: Category,
     /// The title and the mpv property whose language is being chosen.
-    choosing: Option<(&'static str, &'static str)>,
+    choosing: Option<(Text, &'static str)>,
     scroll: ScrollHandle,
 }
 
@@ -99,6 +102,7 @@ impl Render for SettingsPanel {
         });
         let options = match (self.choosing, self.category) {
             (Some((title, property)), _) => self.languages(title, property, cx),
+            (_, Category::General) => Self::general(cx),
             (_, Category::Playback) => self.playback(cx),
             (_, Category::Video) => self.video(cx),
             (_, Category::Audio) => self.audio(cx),

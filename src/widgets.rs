@@ -10,6 +10,7 @@ mod scroll_bar;
 mod shapes;
 pub mod sheet;
 mod slider;
+mod tooltip;
 
 pub use button::{button, icon, icon_button};
 pub use controls::{segments, swatches, switch};
@@ -23,6 +24,7 @@ pub use panel::{Blurs, panel};
 pub use scroll_bar::scroll_bar;
 pub use shapes::{arrows, play_pause, round_arrow};
 pub use slider::{Drag, GainSlider, Slider, drag_area};
+pub use tooltip::{Pointer, explained};
 
 /// Whether the pointer is over the window. GPUI keeps the last hovered element after the pointer has left, so hover styles have to ask this too.
 ///

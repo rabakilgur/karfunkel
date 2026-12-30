@@ -8,7 +8,11 @@ use gpui::{
 };
 
 use super::icon;
-use crate::{icons, theme};
+use crate::{
+    icons,
+    language::{Text, tr},
+    theme,
+};
 
 /// Shows whether something is on. The row around it takes the click.
 pub fn switch(id: impl Into<ElementId>, on: bool, cx: &App) -> impl IntoElement {
@@ -73,14 +77,14 @@ pub fn segments<T: Copy + PartialEq + 'static>(
 
 /// Two buttons around a value, and one to take it back to where it started if that is somewhere else.
 pub fn stepper(
-    name: &'static str,
+    name: Text,
     value: impl Into<SharedString>,
     changed: bool,
     // Gets -1 or 1 for a step, and `None` to start over.
     on_step: impl Fn(Option<f64>, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let on_step = Rc::new(on_step);
-    let button = |glyph, label, step| {
+    let button = |glyph, label: Text, step| {
         let on_step = on_step.clone();
         small_button(SharedString::from(format!("{name}: {label}")), glyph, move |_, window, cx| {
             on_step(step, window, cx);
@@ -90,10 +94,10 @@ pub fn stepper(
         .flex_none()
         .flex()
         .items_center()
-        .when(changed, |stepper| stepper.child(button(icons::UNDO, "reset", None)))
-        .child(button(icons::MINUS, "less", Some(-1.)))
+        .when(changed, |stepper| stepper.child(button(icons::UNDO, tr("reset"), None)))
+        .child(button(icons::MINUS, tr("less"), Some(-1.)))
         .child(div().min_w(px(52.)).flex().justify_center().text_color(theme::muted()).child(value.into()))
-        .child(button(icons::PLUS, "more", Some(1.)))
+        .child(button(icons::PLUS, tr("more"), Some(1.)))
 }
 
 fn small_button(
@@ -122,7 +126,7 @@ fn small_button(
 
 /// Colours to choose from. Their names are for screen readers.
 pub fn swatches<T: Copy + PartialEq + 'static>(
-    colors: impl IntoIterator<Item = (T, &'static str, Hsla)>,
+    colors: impl IntoIterator<Item = (T, Text, Hsla)>,
     current: Option<T>,
     on_select: impl Fn(T, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {

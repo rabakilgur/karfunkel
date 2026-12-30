@@ -20,6 +20,10 @@ GPUI 0.3.0 uses the non-topmost target itself, which is why `vendor/gpui_rendere
 - `src` is the app. mpv is the single source of truth: one thread waits for its events, `src/player/state.rs` folds observed properties into a state, and the interface sends commands back. The window follows mpv's `fullscreen`, `ontop` and similar properties, so key bindings and scripts work as in mpv.
 - With hidden controls nothing is redrawn except the video.
 
+## Language
+
+The English text in the code is the key of its translation: `tr("Off")` marks it, also in constants, and it becomes German when it is shown. All German texts are in one table, `src/language/german.rs`. A test reads the sources and fails for a text without an entry, an entry nobody uses, and a text that is not marked. `crates/core` stays English, and the app translates what it says.
+
 ## Smooth motion
 
 "Blend" is mpv's own interpolation, which mixes neighbouring frames. The RIFE choices compute new frames with a neural network: `rife.dll`, built from [rife.cpp](https://github.com/playeriv65/rife.cpp), runs it on the graphics card through Vulkan, and its filter for mpv is built into our `libmpv-2.dll`. `crates/core/src/interpolation.rs` adds that filter to the running video.

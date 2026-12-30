@@ -5,6 +5,7 @@ use gpui::{Context, PathPromptOptions, Window};
 use super::{Menu, Page, delay, delay_text, tracks::describe};
 use crate::{
     icons,
+    language::tr,
     player::state::TrackKind,
     settings,
     widgets::{
@@ -16,22 +17,22 @@ use crate::{
 pub fn subtitles(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {
     let state = menu.player.state(cx);
     let tracks: Vec<_> = state.tracks.iter().filter(|track| track.kind == TrackKind::Subtitles).cloned().collect();
-    let load = action_row(icons::OPEN, "Load file…", cx.listener(|menu, _, _, cx| load(menu, cx)));
-    let page = Page::new("Subtitles");
+    let load = action_row(icons::OPEN, tr("Load file…"), cx.listener(|menu, _, _, cx| load(menu, cx)));
+    let page = Page::new(tr("Subtitles"));
     if tracks.is_empty() {
-        return page.row(note_row("This file has no subtitles")).row(load);
+        return page.row(note_row(tr("This file has no subtitles"))).row(load);
     }
     let off = !tracks.iter().any(|track| track.selected);
     let (sub_delay, size, position) =
         (state.number("sub-delay"), state.number("sub-scale"), 100. - state.number("sub-pos"));
     let keeps_styling = !matches!(&*state.text("sub-ass-override"), "force" | "strip");
     let place = match position {
-        0. => "Bottom".into(),
-        100. => "Top".into(),
-        _ => format!("{position:.0} % up"),
+        0. => tr("Bottom").into(),
+        100. => tr("Top").into(),
+        _ => tr("{} % up").with(&[&position.round()]),
     };
     let (scale, lift) = (menu.player.clone(), menu.player.clone());
-    page.row(choice_row("Off", "", off, cx.listener(|menu, _, _, _| menu.player.set("sid", "no"))))
+    page.row(choice_row(tr("Off"), "", off, cx.listener(|menu, _, _, _| menu.player.set("sid", "no"))))
         .rows(tracks.into_iter().map(|track| {
             let (name, details) = describe(&track);
             let on_click = cx.listener(move |menu: &mut Menu, _, _, _| menu.player.set("sid", track.id));
@@ -41,7 +42,8 @@ pub fn subtitles(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Pag
         .row(separator())
         .row(stepper_row(
             icons::DELAY,
-            "Delay",
+            tr("Delay"),
+            tr("Shifts the subtitles when they don't match the speech. Plus shows them later, minus earlier."),
             delay_text(sub_delay),
             sub_delay != 0.,
             cx.processor(move |menu, step: Option<f64>, _, _| {
@@ -50,23 +52,26 @@ pub fn subtitles(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Pag
         ))
         .row(icon_slider_row(
             icons::TEXT_SIZE,
-            "Size",
+            tr("Size"),
+            tr("Makes the subtitles larger or smaller, for example when you sit far from the screen."),
             format!("{:.0} %", size * 100.),
-            Slider::new("Subtitle size", (0.5, 2.), size, 0.05, move |size, _, cx| {
+            Slider::new(tr("Subtitle size"), (0.5, 2.), size, 0.05, move |size, _, cx| {
                 settings::set(&scale, "sub-scale", size, cx);
             }),
         ))
         .row(icon_slider_row(
             icons::POSITION,
-            "Position",
+            tr("Position"),
+            tr("Moves the subtitles up, for example away from other text in the picture."),
             place,
-            Slider::new("Subtitle position", (0., 100.), position, 1., move |position, _, cx| {
+            Slider::new(tr("Subtitle position"), (0., 100.), position, 1., move |position, _, cx| {
                 settings::set(&lift, "sub-pos", 100. - position, cx);
             }),
         ))
         .row(toggle_row(
             icons::STYLE,
-            "Keep the file's own style",
+            tr("Keep the file's own style"),
+            tr("Shows the fonts and colours that come with the subtitles. Switched off, they look as chosen in the settings."),
             keeps_styling,
             cx.listener(move |menu, _, _, cx| {
                 settings::set(&menu.player, "sub-ass-override", if keeps_styling { "force" } else { "scale" }, cx);
@@ -86,7 +91,7 @@ fn load(menu: &mut Menu, cx: &mut Context<Menu>) {
             if let Err(error) = loading.await {
                 log::error!("{}: {error:#}", file.display());
                 let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                cx.update(|cx| toast::show(format!("There are no subtitles in {name}"), cx));
+                cx.update(|cx| toast::show(tr("There are no subtitles in {}").with(&[&name]), cx));
             }
         }
     })

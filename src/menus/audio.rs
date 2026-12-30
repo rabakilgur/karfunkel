@@ -11,12 +11,14 @@ use super::{
 };
 use crate::{
     icons,
+    language::tr,
     player::state::{State, TrackKind},
     settings,
     widgets::{hint_choice_row, link_row, note_row, separator, stepper_row, toggle_row},
 };
 
-const CHANNELS: &[Choice] = &[("Automatic", "Whatever the output device takes", "auto-safe"), ("Stereo", "", "stereo")];
+const CHANNELS: &[Choice] =
+    &[(tr("Automatic"), tr("Whatever the output device takes"), "auto-safe"), (tr("Stereo"), tr(""), "stereo")];
 
 /// The volume in percent up to which "Boost volume" goes.
 pub const BOOSTED: f64 = 200.;
@@ -25,33 +27,47 @@ pub fn audio(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {
     menu.player.watch_devices();
     let state = menu.player.state(cx);
     let tracks: Vec<_> = state.tracks.iter().filter(|track| track.kind == TrackKind::Audio).cloned().collect();
-    let page = Page::new("Audio");
+    let page = Page::new(tr("Audio"));
     if tracks.is_empty() {
-        return page.row(note_row("This file has no sound"));
+        return page.row(note_row(tr("This file has no sound")));
     }
     let (audio_delay, boosted) = (state.number("audio-delay"), state.number("volume-max") >= BOOSTED);
     let device =
-        devices(state).into_iter().find(|device| device.selected).map_or("Custom".into(), |device| device.name);
+        devices(state).into_iter().find(|device| device.selected).map_or(tr("Custom").into(), |device| device.name);
     let settings = settings::get(cx);
     let even = settings.even_loudness;
-    let channels = if settings.mono { "Mono" } else { choices::label(CHANNELS, &state.text("audio-channels")) };
+    let channels = if settings.mono { tr("Mono") } else { choices::label(CHANNELS, &state.text("audio-channels")) };
     page.rows(tracks.into_iter().map(|track| {
         let (name, details) = describe(&track);
         let on_click = cx.listener(move |menu: &mut Menu, _, _, _| menu.player.set("aid", track.id));
         hint_choice_row(("audio", track.id as u64), name, details, track.selected, on_click)
     }))
     .row(separator())
-    .row(link_row(icons::DEVICE, "Output", device, cx.listener(|menu, _, _, cx| menu.push(output, cx))))
-    .row(link_row(icons::CHANNELS, "Channels", channels, cx.listener(|menu, _, _, cx| menu.push(self::channels, cx))))
+    .row(link_row(
+        icons::DEVICE,
+        tr("Output"),
+        tr("The speakers or headphones that play the sound. Other programs keep theirs."),
+        device,
+        cx.listener(|menu, _, _, cx| menu.push(output, cx)),
+    ))
+    .row(link_row(
+        icons::CHANNELS,
+        tr("Channels"),
+        tr("How many speakers the sound is mixed for. Choose stereo if voices are missing or too quiet."),
+        channels,
+        cx.listener(|menu, _, _, cx| menu.push(self::channels, cx)),
+    ))
     .row(link_row(
         icons::EQUALIZER,
-        "Equalizer",
+        tr("Equalizer"),
+        tr("Makes low, middle or high sounds louder or quieter, for example to hear voices better."),
         equalizer::preset_name(&settings.equalizer),
         cx.listener(|menu, _, _, cx| menu.push(equalizer, cx)),
     ))
     .row(stepper_row(
         icons::DELAY,
-        "Delay",
+        tr("Delay"),
+        tr("Shifts the sound when it doesn't match the lips. Plus plays it later, minus earlier."),
         delay_text(audio_delay),
         audio_delay != 0.,
         cx.processor(move |menu, step: Option<f64>, _, _| {
@@ -60,7 +76,8 @@ pub fn audio(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {
     ))
     .row(toggle_row(
         icons::LOUDNESS,
-        "Even out loudness",
+        tr("Even out loudness"),
+        tr("Raises quiet scenes and softens loud ones. Good for films at night."),
         even,
         cx.listener(move |menu, _, _, cx| {
             settings::update(cx, |settings| settings.even_loudness = !even);
@@ -70,7 +87,8 @@ pub fn audio(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {
     ))
     .row(toggle_row(
         icons::BOOST,
-        "Boost volume",
+        tr("Boost volume"),
+        tr("Lets the volume go up to 200 % for videos that are too quiet. Loud parts may distort."),
         boosted,
         cx.listener(move |menu, _, _, cx| {
             if boosted {
@@ -103,7 +121,13 @@ fn channels(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {
     });
     let rows: Vec<_> = rows.collect();
     let on_click = cx.listener(|menu: &mut Menu, _, _, cx| mix(menu, true, cx));
-    Page::new("Channels").rows(rows).row(hint_choice_row("Mono", "Mono", "The same on both ears", mono, on_click))
+    Page::new(tr("Channels")).rows(rows).row(hint_choice_row(
+        tr("Mono"),
+        tr("Mono"),
+        tr("The same on both ears"),
+        mono,
+        on_click,
+    ))
 }
 
 struct Device {
@@ -124,14 +148,14 @@ fn devices(state: &State) -> Vec<Device> {
         let (name, hint) = description.rsplit_once(" (").unwrap_or((description, ""));
         Some((id.to_owned(), name.to_owned(), hint.trim_end_matches(')').to_owned()))
     });
-    std::iter::once(("auto".into(), "Default".into(), "Follows Windows".into()))
+    std::iter::once(("auto".into(), tr("Default").into(), tr("Follows Windows").into()))
         .chain(listed)
         .map(|(id, name, hint)| Device { selected: id == current, id, name, hint })
         .collect()
 }
 
 fn output(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {
-    Page::new("Output").rows(devices(menu.player.state(cx)).into_iter().enumerate().map(|(index, device)| {
+    Page::new(tr("Output")).rows(devices(menu.player.state(cx)).into_iter().enumerate().map(|(index, device)| {
         let on_click =
             cx.listener(move |menu: &mut Menu, _, _, cx| settings::set(&menu.player, "audio-device", &*device.id, cx));
         hint_choice_row(("device", index), device.name, device.hint, device.selected, on_click)
