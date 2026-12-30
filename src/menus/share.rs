@@ -8,8 +8,8 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FontWeight, Global, SharedString, Task, Window,
-    div, prelude::*, px,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FontWeight, Global, Role, SharedString, Task,
+    Window, div, prelude::*, px,
 };
 use karfunkel_core::share::{Media, Offer, Share, Subtitle};
 
@@ -22,7 +22,7 @@ use crate::{
         state::{State, TrackKind},
     },
     settings, theme,
-    widgets::{action_row, icon, link_row, note_row, toggle_row},
+    widgets::{action_row, choice_row, explained, icon, link_row, note_row, qr_code, toggle_row},
     window::toast,
 };
 
@@ -355,7 +355,7 @@ fn page(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {
             cx,
         ))
         .row(note_row(tr("Anyone on your network can watch this file while sharing is on.")));
-    match &this.status {
+    let page = match &this.status {
         Status::Off | Status::Starting => page,
         Status::Failed(message) => {
             let other = other_port(this.port);
@@ -370,35 +370,77 @@ fn page(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {
         }
         Status::On { urls, .. } => {
             let Some((first, others)) = urls.split_first() else {
-                return page.row(problem(tr("This computer is not connected to a network.")));
+                return page
+                    .row(problem(tr("This computer is not connected to a network.")))
+                    .rows(quality_row(&media, cx));
             };
             let url = first.clone();
             let (glyph, label) =
                 if this.copied.is_some() { (icons::CHECK, tr("Copied")) } else { (icons::COPY, tr("Copy address")) };
-            page.row(
-                div()
-                    .flex_none()
-                    .px(px(14.))
-                    .py(px(6.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .text_size(px(17.))
-                            .line_height(px(24.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .whitespace_nowrap()
-                            .child(shown(first)),
-                    )
-                    .children(others.iter().map(|url| small(tr("or {}").with(&[&shown(url)]))))
-                    .children(hint(&media).map(small)),
-            )
-            .row(action_row(glyph, label, move |_, _, cx| {
-                sharing.update(cx, |this, cx| this.copy(url.clone(), cx));
-            }))
+            let code = qr_code(first, px(5.)).map(|code| {
+                let tip = tr("Point a phone's camera at this to open the address there.");
+                let code =
+                    explained(code.id("qr-code"), tip).role(Role::Image).aria_label(tr("QR code of the address"));
+                div().flex_none().py(px(6.)).flex().justify_center().child(code)
+            });
+            page.rows(code)
+                .row(
+                    div()
+                        .flex_none()
+                        .px(px(14.))
+                        .py(px(6.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .text_size(px(17.))
+                                .line_height(px(24.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .whitespace_nowrap()
+                                .child(shown(first)),
+                        )
+                        .children(others.iter().map(|url| small(tr("or {}").with(&[&shown(url)]))))
+                        .children(hint(&media).map(small)),
+                )
+                .row(action_row(glyph, label, move |_, _, cx| {
+                    sharing.update(cx, |this, cx| this.copy(url.clone(), cx));
+                }))
         }
-    }
+    };
+    page.rows(quality_row(&media, cx))
+}
+
+/// Leads to the qualities if the video has more than one.
+fn quality_row(media: &Media, cx: &Context<Menu>) -> Option<AnyElement> {
+    let current = media.quality(settings::get(cx).share_quality);
+    (media.qualities().len() > 1).then(|| {
+        link_row(
+            icons::PICTURE,
+            tr("Quality"),
+            tr("What everyone gets who opens the address. A lower quality plays without pauses on weak Wi-Fi. Each viewer can choose another one."),
+            quality_name(current),
+            cx.listener(|menu, _, _, cx| menu.push(qualities, cx)),
+        )
+        .into_any_element()
+    })
+}
+
+fn qualities(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {
+    let page = Page::new(tr("Quality"));
+    let Some(media) = media(menu.player.state(cx)) else { return page };
+    let current = media.quality(settings::get(cx).share_quality);
+    page.rows(media.qualities().into_iter().map(|quality| {
+        let on_click = move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+            settings::update(cx, |settings| settings.share_quality = quality);
+            sharing(cx).clone().update(cx, Sharing::player_changed);
+        };
+        choice_row(quality_name(quality), "", quality == current, on_click)
+    }))
+}
+
+fn quality_name(quality: Option<u32>) -> SharedString {
+    quality.map_or_else(|| tr("Original").into(), |height| format!("{height}p").into())
 }
 
 /// Browsers add the slash at the end themselves.
