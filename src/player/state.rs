@@ -32,6 +32,8 @@ pub const OBSERVED: &[&str] = &[
     "video-params/hw-pixelformat",
     "video-params/gamma",
     "input-bindings",
+    "input-ar-delay",
+    "input-ar-rate",
     "playlist-count",
     "fullscreen",
     "ontop",
@@ -122,6 +124,13 @@ pub struct State {
     /// Where mpv draws.
     pub swap_chain: Option<SwapChain>,
     values: HashMap<String, Node>,
+}
+
+/// A jump within the file, forwards or back. The unit is `s`, `%`, or empty for chapters and subtitles.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Step {
+    pub amount: f64,
+    pub unit: &'static str,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -294,8 +303,8 @@ impl State {
         self.ended && self.binding(key) == Some("cycle pause")
     }
 
-    /// Whether a key jumps forwards within the file or back, and how far, or `None` if it does something else. How far is empty for chapters and subtitles.
-    pub fn jump(&self, key: &str) -> Option<(bool, String)> {
+    /// How far a key jumps within the file, or `None` if it does something else.
+    pub fn jump(&self, key: &str) -> Option<Step> {
         self.binding(key)?.split(';').find_map(|command| {
             let words: Vec<_> = command.split_whitespace().collect();
             // Words such as `no-osd` may come first.
@@ -310,9 +319,16 @@ impl State {
                 _ => return None,
             };
             let amount = amount.parse::<f64>().ok().filter(|amount| possible && *amount != 0.)?;
-            let label = if unit.is_empty() { String::new() } else { format!("{amount:+}{unit}").replace('-', "−") };
-            Some((amount > 0., label))
+            Some(Step { amount, unit })
         })
+    }
+
+    /// How far a step in its direction can get from a time, in its unit.
+    pub fn room(&self, step: Step, time: f64) -> f64 {
+        let Some(length) = self.length() else { return f64::INFINITY };
+        // The first and the last frame are not exactly at the ends.
+        let room = if step.amount > 0. { length - time } else { time } - 0.1;
+        if step.unit == "%" { room / length * 100. } else { room }
     }
 
     /// The track of a kind that plays, or would play first, out of those in the file itself.
@@ -601,19 +617,30 @@ mod tests {
         state.seekable = true;
         state.chapters = vec![Chapter { time: 0., title: None }];
         for (command, expected) in [
-            ("seek 5", Some((true, "+5s"))),
-            ("no-osd seek  -1.50 exact", Some((false, "−1.5s"))),
-            ("show-text hi; seek -10 relative-percent", Some((false, "−10%"))),
-            ("add chapter -1", Some((false, ""))),
+            ("seek 5", Some((5., "s"))),
+            ("no-osd seek  -1.50 exact", Some((-1.5, "s"))),
+            ("show-text hi; seek -10 relative-percent", Some((-10., "%"))),
+            ("add chapter -1", Some((-1., ""))),
             ("seek 0 absolute", None),
             ("seek 50 absolute-percent+exact", None),
             ("seek", None),
             ("add volume 2", None),
             ("cycle pause", None),
         ] {
-            let expected = expected.map(|(forwards, label)| (forwards, label.to_owned()));
+            let expected = expected.map(|(amount, unit)| Step { amount, unit });
             assert_eq!(jump(command, &mut state), expected, "{command}");
         }
+    }
+
+    #[test]
+    fn jumps_have_room_until_the_file_ends() {
+        let mut state = State { seekable: true, ..State::default() };
+        let room = |state: &State, amount, unit| state.room(Step { amount, unit }, 30.1).round();
+        assert_eq!(room(&state, 5., "s"), f64::INFINITY);
+        state.duration = Some(200.);
+        assert_eq!(room(&state, 5., "s"), 170.);
+        assert_eq!(room(&state, -5., "s"), 30.);
+        assert_eq!(room(&state, -10., "%"), 15.);
     }
 
     #[test]

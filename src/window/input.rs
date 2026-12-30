@@ -42,7 +42,7 @@ impl PlayerWindow {
                     MouseButton::Navigate(NavigationDirection::Forward) => "MBTN_FORWARD",
                     MouseButton::Left | MouseButton::Right => return,
                 };
-                this.show_jump(name, false, cx);
+                this.show_jump(name, 1., false, cx);
                 this.player.command(&["keypress", name]);
             }))
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
@@ -53,8 +53,9 @@ impl PlayerWindow {
                 };
                 let name = if notches > 0. { "WHEEL_UP" } else { "WHEEL_DOWN" };
                 if notches != 0. {
-                    this.show_jump(name, false, cx);
-                    this.player.command(&["keypress", name, &format!("{:.3}", notches.abs().min(1.))]);
+                    let part = notches.abs().min(1.);
+                    this.show_jump(name, part.into(), false, cx);
+                    this.player.command(&["keypress", name, &format!("{part:.3}")]);
                 }
             }))
             .on_key_down(cx.listener(Self::key_down))
@@ -158,7 +159,7 @@ impl PlayerWindow {
                     _ if steps => pulse.step(true),
                     _ => {}
                 });
-                self.show_jump(&name, true, cx);
+                self.show_jump(&name, 1., true, cx);
                 self.player.command(&["keydown", &name]);
             }
             self.key = Some(name);
@@ -178,10 +179,16 @@ impl PlayerWindow {
         }
     }
 
-    /// Shows the icon for a key or mouse button that jumps back or forwards.
-    fn show_jump(&self, name: &str, held: bool, cx: &mut Context<Self>) {
-        if let Some((forwards, label)) = self.player.state(cx).jump(name) {
-            self.jump.update(cx, |jump, cx| jump.show(forwards, label, held, cx));
+    /// Shows the icon for a key or mouse button that jumps back or forwards. A wheel may only make a `part` of a jump.
+    fn show_jump(&self, name: &str, part: f64, held: bool, cx: &mut Context<Self>) {
+        let state = self.player.state(cx);
+        if let Some(mut step) = state.jump(name) {
+            step.amount *= part;
+            let room = state.room(step, self.player.time());
+            let [delay, rate] =
+                ["input-ar-delay", "input-ar-rate"].map(|name| state.value(name).as_f64().unwrap_or(0.));
+            let repeat = held.then_some((delay / 1000., rate));
+            self.jump.update(cx, |jump, cx| jump.show(step, room, repeat, cx));
         }
     }
 
