@@ -33,6 +33,7 @@ mod playback;
 mod sections;
 mod settings;
 pub mod share;
+mod speech;
 mod subtitles;
 mod tracks;
 pub mod transcode;
@@ -107,6 +108,7 @@ impl Menu {
         let mut fade = Fade::new(0.);
         fade.animate_to(1., theme::FADE_IN);
         let scroll = ScrollHandle::new();
+        cx.observe(&crate::speech::speech(cx).clone(), |_, _, cx| cx.notify()).detach();
         Self { player, anchor, pages: vec![Rc::new(page)], turn: (0, 0.), fade, height: None, focus, scroll }
     }
 
@@ -207,8 +209,8 @@ impl Render for Menu {
 
         let this = cx.entity().downgrade();
         let measure = canvas(
-            move |bounds, _, cx| {
-                let _ = this.update(cx, |menu, cx| {
+            move |bounds, window, cx| {
+                let _ = this.update(cx, |menu, _| {
                     // The panel's border and the way back are outside of the content.
                     let needed = f32::from(bounds.size.height) + 2. + if depth > 1 { BACK } else { 0. };
                     match &mut menu.height {
@@ -216,7 +218,8 @@ impl Render for Menu {
                         Some(height) => height.animate_to(needed, theme::FADE_IN),
                         None => menu.height = Some(Fade::new(needed)),
                     }
-                    cx.notify();
+                    // While drawing, `notify` does nothing.
+                    window.request_animation_frame();
                 });
             },
             |_, (), _, _| {},

@@ -139,6 +139,7 @@ mod tests {
                 channels: text(channels),
                 external,
                 still: false,
+                file: None,
                 stream: None,
                 height: None,
             };

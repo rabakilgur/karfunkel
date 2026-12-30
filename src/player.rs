@@ -4,7 +4,7 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, MutexGuard, Once,
+        Arc, Mutex, MutexGuard, Once, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
     thread,
@@ -17,6 +17,7 @@ use karfunkel_core::{
     interpolation,
     mpv::{self, EndReason, Event, Mpv, Node},
     paths,
+    speech::{self, Subtitles},
 };
 use windows::Win32::{
     Foundation::MAX_PATH,
@@ -27,6 +28,7 @@ use windows::Win32::{
 use crate::{
     language::{message, tr},
     settings::{self, Defaults, Settings},
+    speech::TITLE,
     startup,
     video_layer::SwapChain,
 };
@@ -182,6 +184,13 @@ impl Player {
             };
             cx.spawn(read).detach();
         });
+    }
+
+    /// Shows subtitles that were made of `video`, in the place of an earlier version of them.
+    pub fn show_created(&self, video: PathBuf, subtitles: Subtitles, select: bool, cx: &App) {
+        let Connection::Ready(mpv) = &*self.link.connection() else { return };
+        let mpv = mpv.clone();
+        cx.background_executor().spawn(async move { add_created_subtitles(&mpv, &video, &subtitles, select) }).detach();
     }
 
     /// Keeps `audio-device-list` in `state()` from the first call on. Asking Windows for it takes a while, so this waits until somebody wants to see it.
@@ -538,6 +547,51 @@ fn is_over(start: &Node, duration: &Node) -> bool {
     start.zip(duration.as_f64()).is_some_and(|(start, duration)| start > 0. && start > duration - 1.)
 }
 
+/// Adds the subtitles that were made of this file earlier. They come after mpv has chosen its tracks, so it can't find them by itself when they were on the last time.
+fn offer_created_subtitles(mpv: &Arc<Mpv>, path: &str) {
+    if is_url(path) {
+        return;
+    }
+    let (mpv, video) = (Arc::downgrade(mpv), PathBuf::from(path));
+    // A network drive can take its time to answer.
+    thread::spawn(move || {
+        let kept = speech::kept(&video);
+        let Some(mpv) = mpv.upgrade().filter(|_| !kept.is_empty()) else { return };
+        let tracks = mpv.get("track-list");
+        let has = |id: i64| {
+            let is = |track: &Node| track.get("type").as_str() == Some("sub") && track.get("id").as_i64() == Some(id);
+            tracks.items().iter().any(is)
+        };
+        let mut select = mpv.get("options/sid").as_i64().is_some_and(|id| !has(id));
+        for subtitles in kept {
+            add_created_subtitles(&mpv, &video, &subtitles, std::mem::take(&mut select));
+        }
+    });
+}
+
+/// Adds subtitles that were made of `video`, in the place of an earlier version of them. If that was on, the new one is as well.
+fn add_created_subtitles(mpv: &Mpv, video: &Path, subtitles: &Subtitles, select: bool) {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _one_at_a_time = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    if mpv.get("path").as_str().map(Path::new) != Some(video) {
+        return;
+    }
+    let file = subtitles.file.to_string_lossy();
+    let tracks = mpv.get("track-list");
+    let mut old = tracks.items().to_vec();
+    old.retain(|track| track.get("external-filename").as_str() == Some(&file));
+    let select = select || old.iter().any(|track| track.get("selected").as_bool() == Some(true));
+    let mode = if select { "select" } else { "auto" };
+    let added = mpv.command(&["sub-add", &file, mode, TITLE.get(), &subtitles.language]);
+    let replaced = added.and_then(|()| {
+        let mut ids = old.iter().filter_map(|track| track.get("id").as_i64());
+        ids.try_for_each(|id| mpv.command(&["sub-remove", &id.to_string()]))
+    });
+    if let Err(error) = replaced {
+        log::warn!("{file}: {error:#}");
+    }
+}
+
 /// Waits for mpv's events until it shuts down. The channel closes at the end, which quits the app.
 fn run(link: &Link, settings: &Settings, updates: &Sender<Update>) {
     let send = |update| drop(updates.try_send(update));
@@ -650,7 +704,10 @@ fn run(link: &Link, settings: &Settings, updates: &Sender<Update>) {
                 link.intro().set(None, 0.);
                 send(Update::FileStarted);
             }
-            Event::FileLoaded => watched = is_over(&mpv.get("start"), &mpv.get("duration")),
+            Event::FileLoaded => {
+                watched = is_over(&mpv.get("start"), &mpv.get("duration"));
+                offer_created_subtitles(&mpv, &path);
+            }
             Event::PlaybackRestart => {
                 startup::trace_once("first video frame");
                 link.opened().take();

@@ -2,7 +2,7 @@
 
 use gpui::{Context, PathPromptOptions, Window};
 
-use super::{Menu, Page, delay, delay_text, tracks::describe};
+use super::{Menu, Page, delay, delay_text, speech, tracks::describe};
 use crate::{
     icons,
     language::tr,
@@ -15,12 +15,13 @@ use crate::{
 };
 
 pub fn subtitles(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {
+    let create = speech::row(cx);
     let state = menu.player.state(cx);
     let tracks: Vec<_> = state.tracks.iter().filter(|track| track.kind == TrackKind::Subtitles).cloned().collect();
     let load = action_row(icons::OPEN, tr("Load file…"), cx.listener(|menu, _, _, cx| load(menu, cx)));
     let page = Page::new(tr("Subtitles"));
     if tracks.is_empty() {
-        return page.row(note_row(tr("This file has no subtitles"))).row(load);
+        return page.row(note_row(tr("This file has no subtitles"))).row(load).rows(create);
     }
     let off = !tracks.iter().any(|track| track.selected);
     let (sub_delay, size, position) =
@@ -39,6 +40,7 @@ pub fn subtitles(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Pag
             hint_choice_row(("subtitles", track.id as u64), name, details, track.selected, on_click)
         }))
         .row(load)
+        .rows(create)
         .row(separator())
         .row(stepper_row(
             icons::DELAY,

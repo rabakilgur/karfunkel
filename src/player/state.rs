@@ -164,6 +164,8 @@ pub struct Track {
     pub channels: Option<String>,
     /// From a file of its own.
     pub external: bool,
+    /// Which one that is.
+    pub file: Option<String>,
     /// A cover rather than a video.
     pub still: bool,
     /// The number of the stream within its file.
@@ -412,6 +414,7 @@ impl Track {
             codec: text("codec"),
             channels: text("demux-channels"),
             external: flag("external"),
+            file: text("external-filename"),
             still: flag("image") || flag("albumart"),
             stream: node.get("ff-index").as_i64(),
             height: node.get("demux-h").as_i64(),

@@ -60,11 +60,22 @@ Only the current file is reachable, over plain HTTP and without a password. File
 
 ffmpeg writes to a temporary file beside the target and renames it at the end, so a cancelled or failed conversion leaves nothing behind and an existing file is never overwritten. All ffmpeg processes belong to a job object that Windows ends together with the app.
 
+## Subtitles from speech
+
+ffmpeg decodes the sound, and `speech.exe` turns it into text with [whisper.cpp](https://github.com/ggml-org/whisper.cpp), on the graphics card through Vulkan or on the processor. Everything happens on this computer. `crates/core/src/speech.rs` runs both and keeps the result.
+
+- It is a program of its own because whisper.cpp ends its process when a graphics driver fails. The player then goes on, and so do the subtitles, on the processor.
+- ffmpeg has a filter for whisper.cpp, but it cuts the sound at fixed lengths or computes a full step for each short sentence, and carries on after errors without a word.
+- `scripts/speech.cpp` looks for speech first, with a second, tiny network. Each step then begins with speech and ends in a pause, silence and music cost nothing, and text that Whisper makes up where nobody speaks is left out.
+- The work begins where the player is and goes back to the beginning later. What is done is kept with its times in `%LOCALAPPDATA%\Karfunkel\subtitles`, so it can stop and go on at any time.
+- The network is a download of its own from a release `speech-<number>`, which `.github/workflows/speech-model.yml` publishes. Its hash is in the code.
+- It is Whisper's `small` in eight bits. On a processor with four cores it understands five times faster than people speak and translates four times faster. `medium` makes only a few mistakes less there, but can barely keep up, and `turbo` cannot translate.
+
 ## Updates
 
 Opening the settings asks GitHub for `karfunkel-update.txt` of the latest release: its version, the size and hash of its setup, and a signature. The private key is on the maintainer's computer only, and it only signs a setup that GitHub attests to have built from the maintainer's own commit, so taking over the GitHub account is not enough to send out an update. The app downloads the setup, compares it with the signed hash, closes, and starts the setup, which shows its progress and starts the new version.
 
-For a release, push the tag `v<version>`, wait for the draft, run `scripts/sign-update.ps1 -Version <version>` and publish the draft. Everything else, such as `runtime-<number>`, has to be a prerelease: the app looks for updates in the latest release.
+For a release, push the tag `v<version>`, wait for the draft, run `scripts/sign-update.ps1 -Version <version>` and publish the draft. Everything else, such as `runtime-<number>` and `speech-<number>`, has to be a prerelease: the app looks for updates in the latest release.
 
 ## Settings
 
