@@ -52,11 +52,14 @@ const CATEGORIES: [(Category, &str, Text); 7] = [
     (Category::About, icons::INFO, tr("About")),
 ];
 
+/// The mpv property with a list of languages, and the place in there.
+type Wish = (&'static str, usize);
+
 struct SettingsPanel {
     player: Player,
     category: Category,
-    /// The title and the mpv property whose language is being chosen.
-    choosing: Option<(Text, &'static str)>,
+    /// The title of the language that is being chosen, and what for.
+    choosing: Option<(Text, Wish)>,
     scroll: ScrollHandle,
 }
 
@@ -101,7 +104,7 @@ impl Render for SettingsPanel {
                 })
         });
         let options = match (self.choosing, self.category) {
-            (Some((title, property)), _) => self.languages(title, property, cx),
+            (Some((title, wish)), _) => self.languages(title, wish, cx),
             (_, Category::General) => Self::general(cx),
             (_, Category::Playback) => self.playback(cx),
             (_, Category::Video) => self.video(cx),

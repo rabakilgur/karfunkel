@@ -78,6 +78,8 @@ pub const OBSERVED: &[&str] = &[
     "sub-pos",
     "sub-scale",
     "sub-shadow-offset",
+    "sub-visibility",
+    "subs-with-matching-audio",
     "target-colorspace-hint",
     "target-peak",
     "tone-mapping",
@@ -159,6 +161,8 @@ pub struct Track {
     pub codec: Option<String>,
     /// As mpv names it, for example `stereo` or `5.1(side)`.
     pub channels: Option<String>,
+    /// Only for what is said in another language.
+    pub forced: bool,
     /// From a file of its own.
     pub external: bool,
     /// A cover rather than a video.
@@ -381,7 +385,7 @@ impl Chapter {
 }
 
 impl Track {
-    fn from_node(node: &Node) -> Option<Self> {
+    pub fn from_node(node: &Node) -> Option<Self> {
         let text = |key| node.get(key).as_str().map(str::to_owned);
         let flag = |key| node.get(key).as_bool().unwrap_or(false);
         Some(Self {
@@ -397,6 +401,7 @@ impl Track {
             selected: flag("selected"),
             codec: text("codec"),
             channels: text("demux-channels"),
+            forced: flag("forced"),
             external: flag("external"),
             still: flag("image") || flag("albumart"),
             stream: node.get("ff-index").as_i64(),

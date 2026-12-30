@@ -1,6 +1,7 @@
 //! The connection to mpv, which decides everything: the interface shows its properties and sends it commands.
 
 use std::{
+    collections::HashMap,
     ops::Range,
     path::{Path, PathBuf},
     sync::{
@@ -11,7 +12,7 @@ use std::{
 };
 
 use anyhow::{Result, anyhow};
-use async_channel::{Receiver, Sender};
+use async_channel::{Receiver, Sender, WeakSender};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Task};
 use karfunkel_core::{
     interpolation,
@@ -31,8 +32,10 @@ use crate::{
     video_layer::SwapChain,
 };
 
+pub mod replay;
 pub mod state;
-use state::{OBSERVED, State};
+use replay::Replay;
+use state::{OBSERVED, State, TrackKind};
 
 /// What the interface depends on, whatever the user's `mpv.conf` says.
 const REQUIRED: &[(&str, &str)] = &[
@@ -115,9 +118,11 @@ impl Player {
         })
         .detach();
         // Windows also ends the app when it shuts down. mpv then still has to save the position.
-        let link = self.link.clone();
-        cx.on_app_quit(move |_| {
+        let player = self.clone();
+        cx.on_app_quit(move |cx| {
+            let link = player.link.clone();
             let running = !matches!(*link.connection(), Connection::Closed);
+            player.leave_replay(cx);
             link.send(Request::Command(vec!["quit".into()]));
             let updates = link.updates.clone();
             async move { while running && updates.recv().await.is_ok() {} }
@@ -144,13 +149,18 @@ impl Player {
         self.link.send(Request::Command(args.iter().map(|arg| arg.as_ref().to_owned()).collect()));
     }
 
+    /// Asks for properties that are not part of `state()`. Those that are unavailable are left out.
+    pub fn read(&self, names: &'static [&'static str], cx: &App) -> Task<HashMap<&'static str, Node>> {
+        let Some(mpv) = self.link.mpv() else { return Task::ready(HashMap::new()) };
+        cx.background_executor().spawn(async move {
+            names.iter().map(|name| (*name, mpv.get(name))).filter(|(_, value)| *value != Node::None).collect()
+        })
+    }
+
     /// Runs an mpv command and says whether it worked.
     pub fn run(&self, args: &[&str], cx: &App) -> Task<Result<()>> {
         let args: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
-        let mpv = match &*self.link.connection() {
-            Connection::Ready(mpv) => mpv.clone(),
-            _ => return Task::ready(Err(anyhow!("mpv is not running"))),
-        };
+        let Some(mpv) = self.link.mpv() else { return Task::ready(Err(anyhow!("mpv is not running"))) };
         cx.background_executor().spawn(async move { mpv.command(&args.iter().map(String::as_str).collect::<Vec<_>>()) })
     }
 
@@ -159,10 +169,49 @@ impl Player {
         self.link.watches_devices.call_once(|| self.link.send(Request::Observe("audio-device-list")));
     }
 
-    /// Plays files or URLs in place of the current ones.
+    /// Plays files or URLs in place of the current ones. Subtitles among them join their video, and on their own the one that is open.
     pub fn open(&self, files: Vec<String>, cx: &App) {
-        let (link, folder, number) = (self.link.clone(), settings::get(cx).play_folder, self.link.next_opening());
+        let (link, folder, number) = (self.link.clone(), settings::get(cx).play_folder, self.link.next_opening(&files));
         cx.background_executor().spawn(async move { link.open(files, folder, number) }).detach();
+    }
+
+    /// Adds files with subtitles to the open video and shows the last of them.
+    pub fn add_subtitles(&self, files: Vec<String>, cx: &App) {
+        let link = self.link.clone();
+        cx.background_executor().spawn(async move { link.add_subtitles(&files) }).detach();
+    }
+
+    /// "What did they say?": jumps back, and shows subtitles up to the current position. Again, it jumps back further.
+    pub fn replay(&self, cx: &mut App) {
+        let state = self.state(cx);
+        if state.idle || !state.seekable {
+            return;
+        }
+        let selected = state.track(TrackKind::Subtitles);
+        let (shown, visible) = (selected.map(|track| track.id), state.is_on("sub-visibility"));
+        let track = replay::track(state).map(|track| track.id);
+        // Forced ones only have what is said in another language.
+        let enough = visible && selected.is_some_and(|selected| !selected.forced || track == shown);
+        let until = self.time();
+        let from = (until - replay::BACK).max(0.);
+        let mut running = self.link.replay();
+        if let Some(replay) = &mut *running {
+            (replay.from, replay.arrived) = (from, false);
+        } else if let Some(track) = track.filter(|_| !enough) {
+            *running = Some(Replay { from, until, track, shown, visible, option: "auto".into(), arrived: false });
+            let link = self.link.clone();
+            cx.background_executor().spawn(async move { link.show_replay() }).detach();
+        }
+        drop(running);
+        self.seek(from, true);
+        if track.is_none() {
+            self.state.update(cx, |_, cx| cx.emit(PlayerEvent::Failed(tr("This file has no subtitles").into())));
+        }
+    }
+
+    /// Undoes what `replay` has changed. Needed before mpv quits, which would remember it.
+    pub fn leave_replay(&self, cx: &App) {
+        self.link.leave_replay(self.state(cx).track(TrackKind::Subtitles).map(|track| track.id));
     }
 
     /// Starts, pauses, or plays again from the beginning after the end.
@@ -212,6 +261,7 @@ impl Player {
         if matches!(*self.link.connection(), Connection::Closed) {
             cx.quit();
         } else {
+            self.leave_replay(cx);
             self.command(&["quit"]);
         }
     }
@@ -224,6 +274,8 @@ const HIDDEN: f64 = 0.;
 pub struct Link {
     connection: Mutex<Connection>,
     updates: Receiver<Update>,
+    /// For what goes wrong outside of mpv's thread. The channel still closes with that one.
+    reports: WeakSender<Update>,
     /// These hold the bits of an `f64`.
     time: AtomicU64,
     buffered: AtomicU64,
@@ -233,6 +285,11 @@ pub struct Link {
     /// The one local file the user opened, until it plays or fails.
     opened: Mutex<Option<String>>,
     intro: Mutex<Intro>,
+    /// Videos that were opened together with subtitles, and those.
+    subtitles: Mutex<Vec<(String, String)>>,
+    replay: Mutex<Option<Replay>>,
+    /// Once a passage is over: the track it has left selected, and mpv's `sid` option from before.
+    option_before: Mutex<Option<(Option<i64>, Node)>>,
     opens_files: bool,
     watches_devices: Once,
 }
@@ -304,30 +361,35 @@ impl Update {
 /// Starts mpv on a thread of its own and plays `files` as soon as it is ready.
 pub fn start(files: Vec<String>, settings: Settings) -> Arc<Link> {
     let (sender, updates) = async_channel::unbounded();
-    let link = Arc::new(Link::new(updates, !files.is_empty()));
+    let opens_files = files.iter().any(|file| !is_subtitles(file));
+    let link = Arc::new(Link::new(updates, sender.downgrade(), opens_files));
     let spawn = |name: &str, work: Box<dyn FnOnce() + Send>| {
         thread::Builder::new().name(name.into()).spawn(work).expect("Windows can start a thread");
     };
     let (shared, folder) = (link.clone(), settings.play_folder);
     spawn("mpv", Box::new(move || run(&shared, &settings, &sender)));
-    if link.opens_files {
-        let (shared, number) = (link.clone(), link.next_opening());
+    if !files.is_empty() {
+        let (shared, number) = (link.clone(), link.next_opening(&files));
         spawn("open", Box::new(move || shared.open(files, folder, number)));
     }
     link
 }
 
 impl Link {
-    fn new(updates: Receiver<Update>, opens_files: bool) -> Self {
+    fn new(updates: Receiver<Update>, reports: WeakSender<Update>, opens_files: bool) -> Self {
         Self {
             connection: Mutex::new(Connection::Waiting(Vec::new())),
             updates,
+            reports,
             time: AtomicU64::new(0),
             buffered: AtomicU64::new(0),
             seconds_per_pixel: AtomicU64::new(HIDDEN.to_bits()),
             openings: AtomicU64::new(0),
             opened: Mutex::new(None),
             intro: Mutex::default(),
+            subtitles: Mutex::new(Vec::new()),
+            replay: Mutex::new(None),
+            option_before: Mutex::new(None),
             opens_files,
             watches_devices: Once::new(),
         }
@@ -337,12 +399,35 @@ impl Link {
         self.connection.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    fn mpv(&self) -> Option<Arc<Mpv>> {
+        if let Connection::Ready(mpv) = &*self.connection() { Some(mpv.clone()) } else { None }
+    }
+
     fn opened(&self) -> MutexGuard<'_, Option<String>> {
         self.opened.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn intro(&self) -> MutexGuard<'_, Intro> {
         self.intro.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn subtitles(&self) -> MutexGuard<'_, Vec<(String, String)>> {
+        self.subtitles.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn replay(&self) -> MutexGuard<'_, Option<Replay>> {
+        self.replay.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn option_before(&self) -> MutexGuard<'_, Option<(Option<i64>, Node)>> {
+        self.option_before.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Tells the user what went wrong.
+    fn report(&self, message: String) {
+        if let Some(updates) = self.reports.upgrade() {
+            let _ = updates.try_send(Update::Event(PlayerEvent::Failed(message)));
+        }
     }
 
     fn send(&self, request: Request) {
@@ -354,13 +439,18 @@ impl Link {
     }
 
     /// The number for `open`. Whoever gets the last one wins.
-    fn next_opening(&self) -> u64 {
-        self.openings.fetch_add(1, Ordering::Relaxed) + 1
+    fn next_opening(&self, files: &[String]) -> u64 {
+        // Subtitles replace nothing, so they don't stop a video that is on its way either.
+        let replaces = files.iter().any(|file| !is_subtitles(file));
+        self.openings.fetch_add(replaces.into(), Ordering::Relaxed) + u64::from(replaces)
     }
 
     /// Looking at the files may take minutes when a network drive is gone, so this never runs on the main thread, nor does anything wait for it.
     fn open(&self, files: Vec<String>, folder: bool, number: u64) {
-        let files: Vec<_> = files.into_iter().map(absolute).collect();
+        let (subtitles, files): (Vec<_>, Vec<_>) = files.into_iter().map(absolute).partition(|file| is_subtitles(file));
+        if files.is_empty() {
+            return self.add_subtitles(&subtitles);
+        }
         let single = match &files[..] {
             [file] if !is_url(file) => Some(file.clone()),
             _ => None,
@@ -373,12 +463,96 @@ impl Link {
             return;
         }
         *opened = single;
+        *self.subtitles() = subtitles.into_iter().map(|file| (video_of(&file, &files).to_owned(), file)).collect();
         self.send(Request::Set("autocreate-playlist".into(), if siblings { "same" } else { "no" }.into()));
         self.send(Request::Set("directory-mode".into(), if siblings { "ignore" } else { "auto" }.into()));
         self.send(Request::Set("pause".into(), false.into()));
         for (index, file) in files.into_iter().enumerate() {
             let mode = if index == 0 { "replace" } else { "append" };
             self.send(Request::Command(vec!["loadfile".into(), file, mode.into()]));
+        }
+    }
+
+    /// Waits for mpv to read the files.
+    fn add_subtitles(&self, files: &[String]) {
+        let Some(mpv) = self.mpv().filter(|mpv| mpv.get("idle-active").as_bool() == Some(false)) else {
+            return self.report(tr("Open a video first, then its subtitles").into());
+        };
+        // Reading them can take a while, and the next video must not get them.
+        let path = mpv.get("path");
+        for file in files {
+            if mpv.get("path") != path {
+                return;
+            }
+            // Files with pictures come in pairs, and only the other one says when to show them.
+            let index = Path::new(file).with_extension("idx");
+            let pair = has_extension(file, &["sub"]) && index.exists();
+            let file = if pair { &*index.to_string_lossy() } else { file };
+            // A video may have found the file by itself already.
+            match mpv.command(&["sub-add", file, "cached"]) {
+                Ok(()) => drop(mpv.set_async("sub-visibility", true)),
+                Err(_) if mpv.get("path") != path => return,
+                Err(error) => {
+                    log::error!("{file}: {error:#}");
+                    self.report(tr("There are no subtitles in {}").with(&[&file_name(file)]));
+                }
+            }
+        }
+    }
+
+    /// Selects the subtitles of the passage.
+    fn show_replay(&self) {
+        let Some(mpv) = self.mpv() else { return };
+        let option = mpv.get("options/sid");
+        // Held to the end, so that nothing stays selected if the passage is over already.
+        if let Some(replay) = &mut *self.replay() {
+            // What an earlier passage has left there is not the user's choice.
+            let earlier = self.option_before().take().filter(|(left, _)| *left == replay.shown);
+            replay.option = earlier.map_or(option, |(_, option)| option);
+            self.send(Request::Set("sid".into(), replay.track.into()));
+            self.send(Request::Set("sub-visibility".into(), true.into()));
+        }
+    }
+
+    /// Ends the passage once it is over. `arrived` says that mpv has just finished a jump.
+    fn follow_replay(&self, mpv: &Mpv, arrived: bool) {
+        if self.replay().is_none() {
+            return;
+        }
+        // Asked for without the lock, as the interface must not wait for mpv. What events say may be from before the jump.
+        let (time, track) = (mpv.get("time-pos").as_f64(), mpv.get("sid").as_i64());
+        let over = self.replay().as_mut().is_some_and(|replay| {
+            replay.arrived |= arrived;
+            time.is_some_and(|time| replay.over(time))
+        });
+        if over {
+            self.end_replay(track);
+        }
+    }
+
+    /// Goes back to the subtitles from before the passage. Whoever has chosen another `track` meanwhile keeps it.
+    fn end_replay(&self, track: Option<i64>) {
+        let ended = self.replay().take().filter(|replay| track == Some(replay.track));
+        if let Some(replay) = ended {
+            // Not the option from before: with `auto`, mpv would choose anew, perhaps for other settings than at the start.
+            self.send(Request::Set("sid".into(), replay.shown.map_or("no".into(), Node::from)));
+            self.send(Request::Set("sub-visibility".into(), replay.visible.into()));
+            *self.option_before() = Some((replay.shown, replay.option));
+        }
+    }
+
+    /// Keeps mpv from taking anything of the passages along to the next file, or from saving it for this one. `track` is the one selected now.
+    fn leave_replay(&self, track: Option<i64>) {
+        let running = self.replay().take();
+        let option = if let Some(replay) = running {
+            // The next file may have brought its own track already, but it has no say in this.
+            self.send(Request::Set("sub-visibility".into(), replay.visible.into()));
+            (track == Some(replay.track)).then_some(replay.option)
+        } else {
+            self.option_before().take().filter(|(left, _)| *left == track).map(|(_, option)| option)
+        };
+        if let Some(option) = option {
+            self.send(Request::Set("sid".into(), option));
         }
     }
 }
@@ -400,6 +574,34 @@ impl Request {
 fn has_siblings(file: &str) -> bool {
     // When a folder's path is too long for Windows' old functions, mpv lists the working directory instead, and the file is lost.
     file.encode_utf16().count() < MAX_PATH as usize && !Path::new(file).is_dir()
+}
+
+/// What mpv takes for subtitles when it looks for them beside a video.
+const SUBTITLES: &[&str] = &[
+    "ass", "idx", "lrc", "mks", "pgs", "rt", "sbv", "scc", "smi", "srt", "srv3", "ssa", "sub", "sup", "utf", "utf-8",
+    "utf8", "vtt", "ytt",
+];
+
+/// Whether a file adds subtitles to a video rather than being one.
+pub fn is_subtitles(file: &str) -> bool {
+    has_extension(file, SUBTITLES)
+}
+
+fn has_extension(file: &str, extensions: &[&str]) -> bool {
+    let extension = Path::new(file).extension().and_then(|extension| extension.to_str());
+    extension.is_some_and(|extension| extensions.iter().any(|other| other.eq_ignore_ascii_case(extension)))
+}
+
+/// The video that subtitles belong to: the one with the longest name that theirs starts with, or else the first.
+fn video_of<'a>(subtitles: &str, videos: &'a [String]) -> &'a str {
+    let stem = |file: &str| Path::new(file).file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
+    let name = stem(subtitles);
+    let named = videos.iter().filter(|video| name.starts_with(&stem(video))).max_by_key(|video| stem(video).len());
+    named.unwrap_or(&videos[0])
+}
+
+fn file_name(path: &str) -> String {
+    Path::new(path).file_name().map_or(path.into(), |name| name.to_string_lossy().into_owned())
 }
 
 fn is_url(file: &str) -> bool {
@@ -486,6 +688,14 @@ fn connect(settings: &Settings) -> Result<(Mpv, bool, Defaults)> {
     for (name, value) in REQUIRED {
         mpv.set(name, *value)?;
     }
+    // `input.conf` comes first.
+    let bindings = mpv.get("input-bindings");
+    let taken = |binding: &Node| {
+        binding.get("key").as_str() == Some(replay::KEY) && binding.get("priority").as_i64() >= Some(0)
+    };
+    if !bindings.items().iter().any(taken) {
+        mpv.command(&["keybind", replay::KEY, replay::COMMAND])?;
+    }
     mpv.request_log(if log::log_enabled!(log::Level::Info) { "info" } else { "error" })?;
     let defaults = apply(settings, &mpv);
     for name in OBSERVED {
@@ -509,7 +719,7 @@ fn is_over(start: &Node, duration: &Node) -> bool {
 }
 
 /// Waits for mpv's events until it shuts down. The channel closes at the end, which quits the app.
-fn run(link: &Link, settings: &Settings, updates: &Sender<Update>) {
+fn run(link: &Arc<Link>, settings: &Settings, updates: &Sender<Update>) {
     let send = |update| drop(updates.try_send(update));
     let mpv = match connect(settings) {
         Ok((mpv, ignored, defaults)) => {
@@ -604,6 +814,9 @@ fn run(link: &Link, settings: &Settings, updates: &Sender<Update>) {
                     }
                     _ => true,
                 };
+                if name == "time-pos" {
+                    link.follow_replay(&mpv, false);
+                }
                 if wanted {
                     send(Update::Property(name, value));
                 }
@@ -618,9 +831,20 @@ fn run(link: &Link, settings: &Settings, updates: &Sender<Update>) {
                 link.intro().set(None, 0.);
                 send(Update::FileStarted);
             }
-            Event::FileLoaded => watched = is_over(&mpv.get("start"), &mpv.get("duration")),
+            Event::FileLoaded => {
+                watched = is_over(&mpv.get("start"), &mpv.get("duration"));
+                let subtitles = link.subtitles();
+                let own = subtitles.iter().filter(|(video, _)| Path::new(video) == Path::new(&path));
+                let own: Vec<_> = own.map(|(_, file)| file.clone()).collect();
+                if !own.is_empty() {
+                    // They may be on a slow drive.
+                    let link = link.clone();
+                    thread::spawn(move || link.add_subtitles(&own));
+                }
+            }
             Event::PlaybackRestart => {
                 startup::trace_once("first video frame");
+                link.follow_replay(&mpv, true);
                 link.opened().take();
                 // mpv also resumes what was watched to the end, and would only show the last picture.
                 if std::mem::take(&mut watched) {
@@ -629,16 +853,20 @@ fn run(link: &Link, settings: &Settings, updates: &Sender<Update>) {
                 }
                 send(Update::PlaybackStarted);
             }
-            Event::EndFile(EndReason::Finished) => finished = true,
             Event::EndFile(EndReason::Error(reason)) => {
+                link.leave_replay(mpv.get("options/sid").as_i64());
                 log::error!("{path}: {reason}");
                 let reason = why(&reason, &first_error);
                 // The rest of the folder must not play in place of the file the user asked for.
                 if link.opened().take().is_some_and(|opened| Path::new(&opened) == Path::new(&path)) {
                     Request::Command(vec!["stop".into()]).run(&mpv);
                 }
-                let name = Path::new(&path).file_name().map_or(path.clone().into(), |name| name.to_string_lossy());
+                let name = file_name(&path);
                 send(Update::Event(PlayerEvent::Failed(tr("Can't play {}: {}").with(&[&name, &reason]))));
+            }
+            Event::EndFile(reason) => {
+                finished = reason == EndReason::Finished;
+                link.leave_replay(mpv.get("options/sid").as_i64());
             }
             Event::Log { level, prefix, text } => {
                 let text = text.trim();
@@ -669,7 +897,15 @@ fn run(link: &Link, settings: &Settings, updates: &Sender<Update>) {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use super::*;
+
+    /// The sender keeps the channel open.
+    fn link() -> (Link, Sender<Update>) {
+        let (sender, updates) = async_channel::unbounded();
+        (Link::new(updates, sender.downgrade(), false), sender)
+    }
 
     #[test]
     fn failures_name_the_reason() {
@@ -682,10 +918,12 @@ mod tests {
 
     #[test]
     fn the_last_files_opened_win() {
-        let link = Link::new(async_channel::unbounded().1, false);
-        let (slow, quick) = (link.next_opening(), link.next_opening());
-        link.open(vec![r"C:\b.mkv".into()], false, quick);
-        link.open(vec![r"C:\a.mkv".into()], false, slow);
+        let (link, _) = link();
+        let (a, b) = (vec![r"C:\a.mkv".to_owned()], vec![r"C:\b.mkv".to_owned()]);
+        let (slow, quick) = (link.next_opening(&a), link.next_opening(&b));
+        assert_eq!(link.next_opening(&[r"C:\b.srt".into()]), quick, "subtitles leave the video alone");
+        link.open(b, false, quick);
+        link.open(a, false, slow);
         let Connection::Waiting(requests) = &*link.connection() else { unreachable!() };
         let commands: Vec<_> = requests
             .iter()
@@ -693,6 +931,139 @@ mod tests {
             .collect();
         assert_eq!(commands, [&["loadfile", r"C:\b.mkv", "replace"]]);
         assert_eq!(link.opened().as_deref(), Some(r"C:\b.mkv"));
+    }
+
+    const VIDEO: &str = "av://lavfi:testsrc2=d=60";
+
+    /// A link to an mpv without picture and sound.
+    fn silent() -> (Link, Sender<Update>, Arc<Mpv>) {
+        mpv::load(&paths::runtime_dir()).unwrap();
+        let mpv = Mpv::new(&[("vo", "null"), ("ao", "null"), ("idle", "yes"), ("config", "no")]).unwrap();
+        let (mpv, (link, sender)) = (Arc::new(mpv), link());
+        *link.connection() = Connection::Ready(mpv.clone());
+        (link, sender, mpv)
+    }
+
+    /// What the user has been told.
+    fn messages(link: &Link) -> Vec<String> {
+        let updates = std::iter::from_fn(|| link.updates.try_recv().ok());
+        let message =
+            |update| if let Update::Event(PlayerEvent::Failed(message)) = update { Some(message) } else { None };
+        updates.filter_map(message).collect()
+    }
+
+    fn wait_for(mpv: &Mpv, wanted: impl Fn(&Event) -> bool) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !wanted(&mpv.wait_event(0.1)) {
+            assert!(Instant::now() < end, "mpv takes too long");
+        }
+    }
+
+    #[test]
+    fn dropped_subtitles_join_the_video() {
+        let file = std::env::temp_dir().join(format!("karfunkel-{}; ä, 100%.srt", std::process::id()));
+        std::fs::write(&file, "1\n00:00:00,000 --> 00:01:00,000\nHello\n").unwrap();
+        let (link, _sender, mpv) = silent();
+        let subtitles = file.to_string_lossy().into_owned();
+        link.open(vec![subtitles.clone()], false, 0);
+        assert_eq!(messages(&link), ["Open a video first, then its subtitles"]);
+        link.open(vec![VIDEO.into()], false, 0);
+        wait_for(&mpv, |event| *event == Event::FileLoaded);
+        mpv.set("sub-visibility", false).unwrap();
+        link.open(vec![subtitles.clone(), subtitles, "missing.srt".into()], false, 0);
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(messages(&link), ["There are no subtitles in missing.srt"]);
+        assert_eq!(mpv.get("sub-visibility").as_bool(), Some(true));
+        assert_eq!(mpv.get("track-list").items().len(), 2, "each file only once");
+        assert_eq!(mpv.get("path").as_str(), Some(VIDEO), "the video plays on");
+        assert_eq!(mpv.get("sid").as_i64(), Some(1), "and the subtitles are selected");
+    }
+
+    #[test]
+    fn subtitles_find_their_video() {
+        let videos = [r"C:\Series 1.mkv", r"C:\Series 10.mkv", r"C:\Other.mkv"].map(str::to_owned);
+        for (subtitles, video) in [("series 1.de.srt", 0), ("Series 10.srt", 1), ("other.ass", 2), ("German.srt", 0)] {
+            assert_eq!(video_of(&format!(r"D:\{subtitles}"), &videos), videos[video], "{subtitles}");
+        }
+        for (file, subtitles) in
+            [("a.SRT", true), ("a.srt.mkv", false), ("srt", false), ("a.mks", true), ("a.mkv", false)]
+        {
+            assert_eq!(is_subtitles(file), subtitles, "{file}");
+        }
+    }
+
+    #[test]
+    fn a_passage_has_subtitles_only_while_it_lasts() {
+        let (link, _sender, mpv) = silent();
+        // The generated picture can't be sought.
+        let folder = std::env::temp_dir().join(format!("karfunkel-{}-replay", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let (video, file) = (folder.join("a.mkv").to_string_lossy().into_owned(), folder.join("b.srt"));
+        let picture = ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=64x36:r=5:d=60", "-c:v", "mjpeg", &video];
+        assert!(karfunkel_core::ffmpeg::command().args(picture).status().unwrap().success());
+        std::fs::write(&file, "1\n00:00:00,000 --> 00:01:00,000\nHello\n").unwrap();
+        mpv.command(&["loadfile", &video]).unwrap();
+        wait_for(&mpv, |event| *event == Event::FileLoaded);
+        mpv.command(&["sub-add", &file.to_string_lossy(), "auto"]).unwrap();
+        mpv.set("pause", true).unwrap();
+        // Changes wait in mpv's queue for a moment.
+        let expect = |track: Option<i64>, visible: bool, why: &str| {
+            let end = Instant::now() + Duration::from_secs(10);
+            while (mpv.get("sid").as_i64(), mpv.get("sub-visibility").as_bool()) != (track, Some(visible)) {
+                assert!(Instant::now() < end, "{why}");
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let go = |time: &str| {
+            // Older jumps are over.
+            while mpv.wait_event(0.05) != Event::None {}
+            mpv.command(&["seek", time, "absolute+exact"]).unwrap();
+            wait_for(&mpv, |event| *event == Event::PlaybackRestart);
+            link.follow_replay(&mpv, true);
+        };
+        let start = || {
+            *link.replay() = Some(Replay {
+                from: 12.,
+                until: 20.,
+                track: 1,
+                shown: None,
+                visible: false,
+                option: Node::None,
+                arrived: false,
+            });
+            link.show_replay();
+        };
+        for elsewhere in ["20", "50", "3"] {
+            start();
+            for within in ["12", "19"] {
+                go(within);
+                expect(Some(1), true, within);
+            }
+            go(elsewhere);
+            expect(None, false, elsewhere);
+        }
+        let option = || mpv.get("options/sid").as_str().map(str::to_owned);
+        link.leave_replay(None);
+        while option().as_deref() != Some("auto") {
+            thread::sleep(Duration::from_millis(5));
+        }
+        start();
+        go("12");
+        mpv.set("sid", "no").unwrap();
+        mpv.set("sub-visibility", true).unwrap();
+        go("50");
+        expect(None, true, "the user has decided");
+        mpv.set("sid", "auto").unwrap();
+        start();
+        go("12");
+        mpv.command(&["loadfile", &video]).unwrap();
+        wait_for(&mpv, |event| matches!(event, Event::EndFile(_)));
+        link.leave_replay(mpv.get("options/sid").as_i64());
+        wait_for(&mpv, |event| *event == Event::FileLoaded);
+        assert_eq!(option().as_deref(), Some("auto"), "nothing stays for the next file");
+        assert!(link.replay().is_none());
+        drop((link, mpv));
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

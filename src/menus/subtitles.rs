@@ -6,12 +6,12 @@ use super::{Menu, Page, delay, delay_text, tracks::describe};
 use crate::{
     icons,
     language::tr,
-    player::state::TrackKind,
+    player::{replay, state::TrackKind},
     settings,
     widgets::{
         Slider, action_row, choice_row, hint_choice_row, icon_slider_row, note_row, separator, stepper_row, toggle_row,
+        value_row,
     },
-    window::toast,
 };
 
 pub fn subtitles(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {
@@ -31,6 +31,7 @@ pub fn subtitles(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Pag
         100. => tr("Top").into(),
         _ => tr("{} % up").with(&[&position.round()]),
     };
+    let key = if state.binding(replay::KEY) == Some(replay::COMMAND) { replay::KEY } else { "" }.to_uppercase();
     let (scale, lift) = (menu.player.clone(), menu.player.clone());
     page.row(choice_row(tr("Off"), "", off, cx.listener(|menu, _, _, _| menu.player.set("sid", "no"))))
         .rows(tracks.into_iter().map(|track| {
@@ -40,6 +41,16 @@ pub fn subtitles(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Pag
         }))
         .row(load)
         .row(separator())
+        .row(value_row(
+            icons::SPEECH,
+            tr("What did they say?"),
+            tr("Jumps back a few seconds and shows subtitles up to here. Again, it goes back further."),
+            key,
+            cx.listener(|menu, _, _, cx| {
+                menu.close(cx);
+                menu.player.replay(cx);
+            }),
+        ))
         .row(stepper_row(
             icons::DELAY,
             tr("Delay"),
@@ -86,14 +97,8 @@ fn load(menu: &mut Menu, cx: &mut Context<Menu>) {
     let (picked, player) = (cx.prompt_for_paths(options), menu.player.clone());
     cx.spawn(async move |_, cx| {
         let Ok(Ok(Some(files))) = picked.await else { return };
-        for file in files {
-            let loading = cx.update(|cx| player.run(&["sub-add", &file.to_string_lossy()], cx));
-            if let Err(error) = loading.await {
-                log::error!("{}: {error:#}", file.display());
-                let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                cx.update(|cx| toast::show(tr("There are no subtitles in {}").with(&[&name]), cx));
-            }
-        }
+        let files = files.iter().map(|file| file.to_string_lossy().into_owned()).collect();
+        cx.update(|cx| player.add_subtitles(files, cx));
     })
     .detach();
 }

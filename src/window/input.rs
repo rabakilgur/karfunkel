@@ -15,6 +15,7 @@ use super::{
 };
 use crate::{
     menus::{self, Anchor},
+    player::{replay, state::Step},
     theme,
     widgets::{pointer_inside, sheet},
 };
@@ -150,9 +151,18 @@ impl PlayerWindow {
             }
             _ => {}
         }
+        if binding == Some(replay::COMMAND) {
+            if !event.is_held {
+                self.replay(cx);
+            }
+            return;
+        }
         // A key held down for too long must not count as the answer to the question it has brought up.
         if self.player.state(cx).quits(&name) && (event.is_held || self.ask_first(window, cx)) {
             return;
+        }
+        if self.player.state(cx).quits(&name) {
+            self.player.leave_replay(cx);
         }
         // mpv repeats keys itself, so what Windows repeats is dropped.
         if self.key.as_ref() != Some(&name) {
@@ -196,6 +206,16 @@ impl PlayerWindow {
             let repeat = held.then_some((delay / 1000., rate));
             self.jump.update(cx, |jump, cx| jump.show(step, room, repeat, cx));
         }
+    }
+
+    fn replay(&mut self, cx: &mut Context<Self>) {
+        let state = self.player.state(cx);
+        if state.seekable {
+            let step = Step { amount: -replay::BACK, unit: "s" };
+            let room = state.room(step, self.player.time());
+            self.jump.update(cx, |jump, cx| jump.show(step, room, None, cx));
+        }
+        self.player.replay(cx);
     }
 
     /// Shows the controls and hides them again after a while without another call.
