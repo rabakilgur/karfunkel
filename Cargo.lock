@@ -2378,7 +2378,7 @@ dependencies = [
 
 [[package]]
 name = "karfunkel"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -2398,7 +2398,7 @@ dependencies = [
 
 [[package]]
 name = "karfunkel-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "libloading",
