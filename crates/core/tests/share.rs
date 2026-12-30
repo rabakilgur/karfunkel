@@ -416,8 +416,17 @@ fn transcodes_live_and_the_segments_fit_together() {
 #[test]
 fn processes_end_with_their_file() {
     let directory = Directory::new("processes");
-    let clip = |name| directory.clip(name, "testsrc2=s=1920x1080:r=30:d=60 -c:v mpeg2video -q:v 10");
-    let (first, second) = (clip("first-film.mkv"), clip("second-film.mkv"));
+    // Counting the processes can take several seconds, and ffmpeg must still be busy then. That is why the film is large, and why the first count, which is the slowest, comes before ffmpeg starts.
+    let one_second = directory.clip("one.mkv", "testsrc2=s=3840x2160:r=60:d=1 -c:v mpeg2video -q:v 31");
+    let film = |name| {
+        let path = directory.0.join(name);
+        let mut command = ffmpeg::command();
+        command.args(["-v", "error", "-stream_loop", "59", "-i"]).arg(&one_second).args(["-c", "copy"]).arg(&path);
+        assert!(command.status().unwrap().success());
+        path
+    };
+    let (first, second) = (film("first-film.mkv"), film("second-film.mkv"));
+    assert_eq!(processes("-film"), 0);
     let share = Share::start_at(media(&first, 60.0), LOCAL).unwrap();
     let (old, old_file) = (live_url(&share), file_url(&share));
     assert_eq!(get(&share, &format!("{old}0.ts"), "").status, 200);
