@@ -2,6 +2,7 @@
 
 pub mod ffmpeg;
 pub mod interpolation;
+pub mod intros;
 pub mod mpv;
 pub mod paths;
 pub mod share;

@@ -107,6 +107,8 @@ pub struct State {
     pub paused: bool,
     /// Playback stopped on the last frame.
     pub ended: bool,
+    /// The intro plays, as far as one is known.
+    pub in_intro: bool,
     /// Playback waits for the network.
     pub buffering: bool,
     /// In percent; mpv allows more than 100.
@@ -182,6 +184,7 @@ impl Default for State {
             seekable: false,
             paused: false,
             ended: false,
+            in_intro: false,
             buffering: false,
             volume: 100.,
             muted: false,
@@ -241,6 +244,7 @@ impl State {
     pub fn start_file(&mut self) {
         self.started = false;
         self.time = 0.;
+        self.in_intro = false;
         self.buffered = None;
     }
 
@@ -345,6 +349,11 @@ impl State {
     /// Whether something moves on screen, or makes a sound.
     pub fn playing(&self) -> bool {
         !self.idle && !self.paused && !self.ended
+    }
+
+    /// Whether there is a video rather than sound with a cover.
+    pub fn moves(&self) -> bool {
+        self.track(TrackKind::Video).is_some_and(|track| !track.still)
     }
 
     /// Whether the user waits for the network. mpv may need minutes to give up on an address that does not answer.

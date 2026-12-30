@@ -50,7 +50,8 @@ Source: "{#Stage}\*"; Excludes: "\karfunkel.exe"; DestDir: "{app}"; Flags: ignor
 Source: "{#Stage}\karfunkel.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [UninstallDelete]
-; Caches for the graphics card. The settings and the positions to resume at stay.
+; Caches. The settings and the positions to resume at stay.
+Type: filesandordirs; Name: "{localappdata}\{#Name}\intros"
 Type: filesandordirs; Name: "{localappdata}\{#Name}\rife"
 Type: filesandordirs; Name: "{localappdata}\{#Name}\shaders"
 Type: dirifempty; Name: "{localappdata}\{#Name}"

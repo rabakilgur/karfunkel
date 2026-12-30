@@ -128,6 +128,11 @@ impl SeekBar {
         self.strip().map(Strip::seconds_per_pixel)
     }
 
+    /// Whether the card with the time and the picture at the pointer is there.
+    pub fn shows_card(&self) -> bool {
+        self.hover.is_some() && self.strip().is_none()
+    }
+
     fn show(&mut self, thumbnail: Thumbnail, window: &mut Window, cx: &mut Context<Self>) {
         let request = thumbnail.request;
         let wanted = if request.strip { self.strip().is_some() } else { self.hover.is_some() };
@@ -484,7 +489,7 @@ impl Render for SeekBar {
         if self.hover.is_some() && self.dragged.is_none() && !Self::pointer_on_bar(window) {
             self.hover = None;
         }
-        let shows_card = self.hover.is_some() && self.strip().is_none();
+        let shows_card = self.shows_card();
         self.card.animate_to(if shows_card { 1. } else { 0. }, theme::FADE_IN);
         let card = self.card.value(window, cx);
         if card == 0. && !shows_card {

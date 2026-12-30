@@ -121,6 +121,12 @@ impl PlayerWindow {
         if key == "escape" && self.seek_bar.update(cx, |bar, cx| bar.cancel(cx)) {
             return;
         }
+        if name == "ENTER" && self.key.is_none() && self.only_intro(cx) {
+            self.skip_intro(cx);
+            // While it is held, Enter must not reach mpv, where it plays the next file.
+            self.key = Some(name);
+            return;
+        }
         let binding = self.player.state(cx).binding(&name);
         let opens_menu = binding.is_some_and(|command| command.contains("context-menu"));
         let pauses = binding == Some("cycle pause");

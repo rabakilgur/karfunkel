@@ -25,6 +25,7 @@ use crate::{
 
 mod controls;
 mod input;
+mod intro;
 mod jump;
 mod keys;
 mod native;
@@ -37,6 +38,7 @@ mod title_bar;
 pub mod toast;
 
 pub use controls::time_text;
+use intro::Intro;
 use jump::Jump;
 use pulse::Pulse;
 use seek_bar::SeekBar;
@@ -110,6 +112,7 @@ pub struct PlayerWindow {
     focus: FocusHandle,
     pulse: Entity<Pulse>,
     jump: Entity<Jump>,
+    intro: Intro,
     seek_bar: Entity<SeekBar>,
     toast: Entity<Toast>,
     menu: Option<Entity<Menu>>,
@@ -215,6 +218,7 @@ impl PlayerWindow {
             seek_bar: cx.new(|cx| SeekBar::new(player.clone(), pulse.clone(), window, cx)),
             pulse,
             jump: cx.new(|_| Jump::default()),
+            intro: Intro::default(),
             toast: Toast::new(player.clone(), cx),
             player,
             handle,
@@ -359,6 +363,8 @@ impl Render for PlayerWindow {
         self.player.show_time(shown.then_some(finest.unwrap_or(duration / pixels)), cx);
 
         self.lift_subtitles(window, cx);
+        // The settings may have changed as well.
+        self.follow_intro(cx);
 
         let state = self.player.state(cx);
         let (idle, video, started, waiting) = (state.idle, state.shows_video(), state.started, state.waiting());
@@ -392,6 +398,7 @@ impl Render for PlayerWindow {
             .when(shown, |root| {
                 root.child(div().absolute().inset_0().opacity(opacity).child(self.title_bar(window, cx)))
             })
+            .child(self.intro_button(window, cx))
             .child(self.sheet.clone())
             .child(self.toast.clone())
             .children(self.menu.clone())

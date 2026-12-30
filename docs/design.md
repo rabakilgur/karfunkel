@@ -39,6 +39,17 @@ The English text in the code is the key of its translation: `tr("Off")` marks it
 
 thumbfast's method in one process: a second, hidden libmpv instance with cheap decoding options seeks to keyframes and renders small frames in software. It starts with the first hover.
 
+## Intros
+
+`crates/core/src/intros.rs` looks for the part of an episode's sound that its neighbours in the folder have as well. ffmpeg decodes the first quarter, at most ten minutes, and every 32 ms become a 32-bit number after Haitsma and Kalker's audio fingerprint, which hardly changes with the encoder or the loudness. Rather than skip a scene, it finds nothing:
+
+- Only videos are searched, as songs often start the same.
+- The names have to be the same up to a number. Seasons, parts, discs and years are no episodes, nor are files of film length unless their name says so.
+- The common part takes between 15 seconds and 2 minutes, and has to end within what was searched. Silence and steady sounds do not count. Skipping ends a second early.
+- With more than one neighbour, two of up to three have to have the same part.
+
+An episode of 24 minutes takes about half a second. The numbers are kept in `%LOCALAPPDATA%\Karfunkel\intros` for the last 500 files, so that going through a season reads each file once. mpv's thread tells the interface when the intro starts and ends, as nothing else follows the position while the controls are hidden.
+
 ## Sharing
 
 Only the current file is reachable, over plain HTTP and without a password. Files that browsers in general can play are served as they are, with range requests. Everything else gets a complete HLS playlist at once, and ffmpeg produces the requested segments in chunks of about a minute. Seeking therefore works right away, and a viewer who leaves costs no more than the current chunk.

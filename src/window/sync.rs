@@ -6,7 +6,7 @@ use windows::Win32::UI::WindowsAndMessaging::{SW_MAXIMIZE, SW_MINIMIZE, SW_RESTO
 use super::{PlayerWindow, native, strip::HEIGHT};
 use crate::{
     menus::{share, transcode},
-    player::state::{State, TrackKind},
+    player::state::State,
     settings, theme,
     video_layer::{SwapChain, VideoLayer},
 };
@@ -135,6 +135,7 @@ impl PlayerWindow {
         }
 
         self.stay_awake(cx);
+        self.follow_intro(cx);
         if playing != self.playing {
             self.playing = playing;
             // Appears when paused, and starts the countdown when playing.
@@ -145,9 +146,8 @@ impl PlayerWindow {
     /// Keeps the computer awake while it plays, converts or shares something.
     pub(super) fn stay_awake(&mut self, cx: &App) {
         let state = self.player.state(cx);
-        let moving = state.track(TrackKind::Video).is_some_and(|track| !track.still);
         let busy = transcode::converter(cx).read(cx).progress().is_some() || share::sharing(cx).read(cx).on();
-        let awake = (state.playing() || busy, state.playing() && moving);
+        let awake = (state.playing() || busy, state.playing() && state.moves());
         if awake != self.awake {
             self.awake = awake;
             native::stay_awake(awake.0, awake.1);

@@ -1,6 +1,7 @@
 //! The connection to mpv, which decides everything: the interface shows its properties and sends it commands.
 
 use std::{
+    ops::Range,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, Once,
@@ -185,6 +186,16 @@ impl Player {
         self.command(&["seek", &format!("{time:.3}"), mode]);
     }
 
+    /// Says where the current file has its intro. From then on, `State::in_intro` follows the position.
+    pub fn set_intro(&self, intro: Option<Range<f64>>, cx: &mut App) {
+        let now = self.link.intro().set(intro, self.time());
+        self.state.update(cx, |state, cx| {
+            if std::mem::replace(&mut state.in_intro, now) != now {
+                cx.notify();
+            }
+        });
+    }
+
     /// Says how finely the position is on screen, or `None` while it is hidden. Smaller steps are never reported, so they cost no redraw.
     pub fn show_time(&self, seconds_per_pixel: Option<f64>, cx: &mut App) {
         let step = seconds_per_pixel.map_or(HIDDEN, |step| step.max(f64::MIN_POSITIVE));
@@ -221,8 +232,33 @@ pub struct Link {
     openings: AtomicU64,
     /// The one local file the user opened, until it plays or fails.
     opened: Mutex<Option<String>>,
+    intro: Mutex<Intro>,
     opens_files: bool,
     watches_devices: Once,
+}
+
+/// Notices when the position gets into the intro or out of it.
+#[derive(Default)]
+struct Intro {
+    range: Option<Range<f64>>,
+    inside: bool,
+}
+
+impl Intro {
+    /// Returns whether `time` is inside.
+    fn set(&mut self, range: Option<Range<f64>>, time: f64) -> bool {
+        // Too close to the end there is nothing left to skip.
+        self.range = range.map(|range| range.start..range.end - 1.);
+        self.inside = false;
+        self.pass(time);
+        self.inside
+    }
+
+    /// Returns `inside` if it has changed.
+    fn pass(&mut self, time: f64) -> Option<bool> {
+        let inside = self.range.as_ref().is_some_and(|range| range.contains(&time));
+        (std::mem::replace(&mut self.inside, inside) != inside).then_some(inside)
+    }
 }
 
 enum Connection {
@@ -244,6 +280,7 @@ enum Update {
     SwapChain(Option<SwapChain>),
     FileStarted,
     PlaybackStarted,
+    Intro(bool),
     Event(PlayerEvent),
 }
 
@@ -258,6 +295,7 @@ impl Update {
             Self::SwapChain(swap_chain) => state.swap_chain = swap_chain,
             Self::FileStarted => state.start_file(),
             Self::PlaybackStarted => state.started = true,
+            Self::Intro(inside) => state.in_intro = inside,
             Self::Event(event) => cx.emit(event),
         }
     }
@@ -289,6 +327,7 @@ impl Link {
             seconds_per_pixel: AtomicU64::new(HIDDEN.to_bits()),
             openings: AtomicU64::new(0),
             opened: Mutex::new(None),
+            intro: Mutex::default(),
             opens_files,
             watches_devices: Once::new(),
         }
@@ -300,6 +339,10 @@ impl Link {
 
     fn opened(&self) -> MutexGuard<'_, Option<String>> {
         self.opened.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn intro(&self) -> MutexGuard<'_, Intro> {
+        self.intro.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn send(&self, request: Request) {
@@ -538,6 +581,12 @@ fn run(link: &Link, settings: &Settings, updates: &Sender<Update>) {
                     }
                     shows
                 };
+                if name == "time-pos"
+                    && let Some(time) = value.as_f64()
+                    && let Some(inside) = link.intro().pass(time)
+                {
+                    send(Update::Intro(inside));
+                }
                 let wanted = match &*name {
                     "idle-active" => !starting,
                     "time-pos" => shows(&value, &link.time, &mut sent_time),
@@ -566,6 +615,7 @@ fn run(link: &Link, settings: &Settings, updates: &Sender<Update>) {
                 first_error.clear();
                 link.time.store(0, Ordering::Relaxed);
                 link.buffered.store(0, Ordering::Relaxed);
+                link.intro().set(None, 0.);
                 send(Update::FileStarted);
             }
             Event::FileLoaded => watched = is_over(&mpv.get("start"), &mpv.get("duration")),
@@ -643,6 +693,17 @@ mod tests {
             .collect();
         assert_eq!(commands, [&["loadfile", r"C:\b.mkv", "replace"]]);
         assert_eq!(link.opened().as_deref(), Some(r"C:\b.mkv"));
+    }
+
+    #[test]
+    fn notices_the_intro_once() {
+        let mut intro = Intro::default();
+        assert_eq!(intro.pass(5.), None);
+        assert!(!intro.set(Some(10.0..40.), 5.));
+        assert_eq!([9., 10., 11., 39., 40.].map(|time| intro.pass(time)), [None, Some(true), None, Some(false), None]);
+        assert!(intro.set(Some(10.0..40.), 20.), "found while it plays");
+        assert!(!intro.set(None, 20.));
+        assert_eq!(intro.pass(21.), None);
     }
 
     #[test]

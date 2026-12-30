@@ -115,6 +115,15 @@ impl Quality {
     }
 }
 
+/// What happens during the intro of an episode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Intros {
+    #[default]
+    Button,
+    Skip,
+    Off,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -134,6 +143,7 @@ pub struct Settings {
     pub seek_step: u32,
     /// Whether a single file brings the rest of its folder along.
     pub play_folder: bool,
+    pub intros: Intros,
     /// Where the current video is shared.
     pub port: u16,
     /// The properties from `KEPT` that the user has changed.
@@ -158,6 +168,7 @@ impl Default for Settings {
             speed: 1.,
             seek_step: SEEK_STEP,
             play_folder: true,
+            intros: Intros::Button,
             port: 80,
             mpv: BTreeMap::new(),
             unread: false,

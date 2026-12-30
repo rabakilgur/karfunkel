@@ -10,6 +10,7 @@ A small video player for Windows 11, built on [mpv](https://mpv.io). It plays wh
 - Controls that get out of the way, with thumbnails and chapter marks on the seek bar
 - Precise seeking: pull up while you drag along the seek bar to open a strip of frames, which moves in small steps. Playing, Esc or the X closes it, and the last two go back to where you were
 - Subtitle, audio and picture settings without editing config files
+- A button to skip the intro of an episode, found by comparing its sound with other episodes in the folder
 - Optional upscaling with Anime4K, FSRCNNX, RAVU, KrigBilateral and adaptive sharpening
 - Optional smoother motion, with new frames that a neural network (RIFE) computes on a fast graphics card
 - Converting a file to another container, codec or resolution
@@ -52,6 +53,7 @@ Tab moves between the buttons, and the Menu key or Shift+F10 opens the menu. The
 | s | Take a screenshot |
 | f | Fullscreen |
 | Esc | Leave fullscreen |
+| Enter | Skip the intro while only that button is shown, otherwise next file |
 | q | Quit |
 
 ## Sharing

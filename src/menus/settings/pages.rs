@@ -11,7 +11,7 @@ use crate::{
     icons,
     language::{self, Language, Text, number, tr},
     menus::tracks::{LANGUAGES, language as language_name},
-    settings::{self, Quality},
+    settings::{self, Intros, Quality},
     theme,
     update::updates,
     widgets::{Slider, back_row, choice_row, explained, icon, segments, separator, swatches, switch},
@@ -168,6 +168,7 @@ impl SettingsPanel {
     pub(super) fn playback(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let settings = settings::get(cx);
         let (folder, speed, step) = (settings.play_folder, settings.speed, settings.seek_step);
+        let intros = settings.intros;
         vec![
             self.property(
                 tr("Resume where you left off"),
@@ -185,6 +186,19 @@ impl SettingsPanel {
                 cx.listener(move |_, _, _, cx| settings::update(cx, |settings| settings.play_folder = !folder)),
                 cx,
             ),
+            option(
+                tr("Intros"),
+                tr("Karfunkel finds an intro by the sound that the episodes in a folder have in common. Going back to a skipped one plays it."),
+                "",
+                segments(
+                    [(Intros::Button, tr("Show a button")), (Intros::Skip, tr("Skip")), (Intros::Off, tr("Off"))],
+                    Some(intros),
+                    cx.processor(|_, intros: Intros, _, cx| {
+                        settings::update(cx, |settings| settings.intros = intros);
+                    }),
+                ),
+            )
+            .into_any_element(),
             self.property(
                 tr("Keep the window open at the end"),
                 tr("Stays on the last picture when everything has been played. Switched off, Karfunkel closes by itself."),
