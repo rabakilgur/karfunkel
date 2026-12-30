@@ -1036,6 +1036,10 @@ fn run(link: &Arc<Link>, settings: &Settings, updates: &Sender<Update>) {
                     log::error!("{error:#}");
                 }
                 link.remembered().hook(&name, &mpv);
+                let chosen = mpv.get("options/sid");
+                if name == "on_preloaded" && chosen.as_str() != Some("auto") {
+                    chosen_subtitles = chosen.as_i64();
+                }
                 // As an option of `loadfile`, it would get lost when mpv adds the rest of the folder.
                 if name == "on_load"
                     && let Some((file, Some(start))) = &*link.opened()

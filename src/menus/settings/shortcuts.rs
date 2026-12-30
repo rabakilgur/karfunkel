@@ -29,7 +29,7 @@ const ACTIONS: &[(Text, &[(&str, Text)])] = &[
         ("ab-loop", tr("Repeat a section: start, end, off")),
         ("cycle-values loop-file inf no", tr("Repeat the file")),
         ("set file-local-options/start *", tr("Load the file again")),
-        ("update-clipboard text; loadfile ${clipboard/text} append-play; *", tr("Add the copied address or file to the queue")),
+        ("update-clipboard text; loadfile ${clipboard/text} append-play; *", tr("Add the copied address or file to the playlist")),
     ]),
     (tr("Moving around"), &[
         ("seek -N", tr("{} back")),
@@ -109,7 +109,7 @@ const ACTIONS: &[(Text, &[(&str, Text)])] = &[
         (ENTRY_UP, tr("Move the chosen entry of the playlist up")),
         (ENTRY_DOWN, tr("Move the chosen entry of the playlist down")),
         ("show-progress", tr("Show the position")),
-        ("show-text ${playlist}", tr("Show the queue")),
+        ("show-text ${playlist}", tr("Show the playlist")),
         ("show-text ${track-list}", tr("Show all tracks")),
         ("cycle-values osd-level 3 1", tr("Always show the position or not")),
         ("script-binding stats/display-stats", tr("Show the statistics briefly")),
@@ -121,7 +121,7 @@ const ACTIONS: &[(Text, &[(&str, Text)])] = &[
         ("quit N", tr("Quit")),
     ]),
     (tr("mpv's lists"), &[
-        ("script-binding select/select-playlist", tr("Choose from the queue")),
+        ("script-binding select/select-playlist", tr("Choose from the playlist")),
         ("script-binding select/select-track", tr("Choose any track")),
         ("script-binding select/select-vid", tr("Choose a video track")),
         ("script-binding select/select-aid", tr("Choose an audio track")),

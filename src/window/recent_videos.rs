@@ -44,6 +44,8 @@ pub struct Menu {
 pub struct RecentVideos {
     player: Player,
     idle: bool,
+    /// Whether the settings want them.
+    on: bool,
     videos: Vec<Card>,
     /// Whether what has not been found by now is taken for gone.
     settled: bool,
@@ -80,9 +82,17 @@ impl RecentVideos {
                 }
             })
             .detach();
-            let idle = player.state(cx).idle;
+            cx.observe_global::<settings::Store>(|this, cx| {
+                let on = settings::get(cx).show_recent;
+                if std::mem::replace(&mut this.on, on) != on {
+                    this.load(cx);
+                    cx.notify();
+                }
+            })
+            .detach();
+            let (idle, on) = (player.state(cx).idle, settings::get(cx).show_recent);
             let mut this =
-                Self { player, idle, videos: Vec::new(), settled: false, hovered: None, free: true, search: None };
+                Self { player, idle, on, videos: Vec::new(), settled: false, hovered: None, free: true, search: None };
             this.load(cx);
             this
         })
@@ -91,7 +101,7 @@ impl RecentVideos {
     /// Reads the list and looks for the files. While something plays, there is none.
     fn load(&mut self, cx: &mut Context<Self>) {
         (self.settled, self.hovered, self.search) = (false, None, None);
-        let videos = if self.idle && settings::get(cx).show_recent { recent::list() } else { Vec::new() };
+        let videos = if self.idle && self.on { recent::list() } else { Vec::new() };
         self.videos = videos
             .into_iter()
             .map(|video| Card { video, there: None, picture: false, focus: cx.focus_handle() })
@@ -267,12 +277,14 @@ fn search(videos: impl Iterator<Item = Video>) -> async_channel::Receiver<Found>
         let sender = sender.clone();
         thread::spawn(move || {
             let mut without_picture = Vec::new();
-            for (index, video) in videos.into_iter().enumerate() {
+            let mut shown = 0;
+            for video in videos {
                 let (there, picture) = (fs::metadata(&video.path).is_ok(), video.picture().exists());
                 if sender.try_send(Found::File { path: video.path.clone(), there, picture }).is_err() {
                     return;
                 }
-                if there && !picture && index < MOST {
+                shown += usize::from(there);
+                if there && !picture && shown <= MOST {
                     without_picture.push(video);
                 }
             }

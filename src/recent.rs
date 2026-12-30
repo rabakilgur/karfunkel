@@ -20,6 +20,7 @@ const MOST: usize = 30;
 const BACK: f64 = 5.;
 
 /// Whether videos are remembered. mpv's thread has to know, so this is not part of the app's state.
+// shortcut: other open windows go on remembering until they close, just as they keep all settings; read the file again once windows share them.
 static ON: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

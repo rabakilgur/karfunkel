@@ -364,7 +364,7 @@ fn read(file: &Path) -> Settings {
 
 /// Replaces the file in one step, so that a crash or a full disk never leaves half of it.
 // shortcut: with two windows open, the one that saves last wins; merge the file once that bothers somebody.
-fn write(file: &Path, settings: &Settings) -> anyhow::Result<()> {
+pub fn write(file: &Path, settings: &impl Serialize) -> anyhow::Result<()> {
     if let Some(directory) = file.parent() {
         fs::create_dir_all(directory)?;
     }

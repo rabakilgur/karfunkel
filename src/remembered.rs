@@ -5,7 +5,7 @@
 use std::{
     collections::BTreeMap,
     env, fs,
-    io::{self, ErrorKind},
+    io::ErrorKind,
     path::{Path, PathBuf},
 };
 
@@ -33,8 +33,8 @@ const NAMES: &[&str] = &[
 /// Unlike the properties, these options say `auto` until the user chooses a track.
 const TRACKS: &[&str] = &["options/vid", "options/aid", "options/sid", "audio-delay", "sub-delay"];
 
-/// What mpv stops for, so that nothing of a video gets lost or stays.
-pub const HOOKS: &[&str] = &["on_load", "on_unload", "on_after_end_file"];
+/// What mpv stops for, so that nothing of a video gets lost or stays. At `on_load`, tracks would be too early: mpv forgets those chosen by number when the last video had other tracks.
+pub const HOOKS: &[&str] = &["on_load", "on_preloaded", "on_unload", "on_after_end_file"];
 
 type Values = BTreeMap<String, Node>;
 
@@ -65,6 +65,8 @@ impl Remembered {
         match &self.video {
             Some((path, _)) if on => apply(&read(&file(path)), mpv),
             Some(_) => apply(self.general.iter().filter(|(name, _)| NAMES.contains(&name.as_str())), mpv),
+            // The last video may have left some of its own.
+            None if on => apply(&self.general, mpv),
             None => {}
         }
     }
@@ -98,6 +100,13 @@ impl Remembered {
                 }
                 self.video = Some((path, false));
             }
+            "on_preloaded" => {
+                if let Some((path, _)) = &self.video
+                    && self.on
+                {
+                    apply(read(&file(path)).iter().filter(|(name, _)| TRACKS.contains(&name.as_str())), mpv);
+                }
+            }
             "on_unload" => {
                 if let Some((path, true)) = &self.video
                     && self.on
@@ -105,7 +114,7 @@ impl Remembered {
                     let values = self.general.keys().map(|name| (name.clone(), mpv.get(name))).collect();
                     let file = file(path);
                     if let Err(error) = write(&file, &own(&self.general, values)) {
-                        log::error!("{}: {error}", file.display());
+                        log::error!("{}: {error:#}", file.display());
                     }
                 }
             }
@@ -167,17 +176,14 @@ fn read(file: &Path) -> Values {
     values
 }
 
-fn write(file: &Path, values: &Values) -> io::Result<()> {
+fn write(file: &Path, values: &Values) -> anyhow::Result<()> {
     if values.is_empty() {
         return match fs::remove_file(file) {
-            Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
+            Err(error) if error.kind() != ErrorKind::NotFound => Err(error.into()),
             _ => Ok(()),
         };
     }
-    if let Some(folder) = file.parent() {
-        fs::create_dir_all(folder)?;
-    }
-    fs::write(file, serde_json::to_vec_pretty(values)?)
+    settings::write(file, values)
 }
 
 #[cfg(test)]

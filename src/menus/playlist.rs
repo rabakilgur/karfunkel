@@ -159,7 +159,12 @@ impl Playlist {
                     offset.y = (offset.y + step).clamp(-handle.max_offset().y, px(0.));
                     handle.set_offset(offset);
                     cx.notify();
-                    cx.has_active_drag()
+                    let dragged = cx.has_active_drag();
+                    if !dragged && let Some((running, _)) = &mut this.scrolling {
+                        // The next drag may start at the same edge.
+                        *running = px(0.);
+                    }
+                    dragged
                 });
                 if !goes_on.unwrap_or(false) {
                     return;
