@@ -14,6 +14,7 @@ A small video player for Windows 11, built on [mpv](https://mpv.io). It plays wh
 - "What did they say?": one key jumps back a few seconds and shows subtitles for just that part
 - Subtitle files dropped on the window join the video. A first and a second language for sound and subtitles, and subtitles only when the sound is in another language, if you like
 - A page with the file's details: codecs, resolution, HDR type, languages and bitrates
+- Subtitles from what is said, made on your computer with [Whisper](https://github.com/openai/whisper), in the spoken language or in English. The first time, Karfunkel downloads 265 MB for it
 - Optional upscaling with Anime4K, FSRCNNX, RAVU, KrigBilateral and adaptive sharpening
 - Optional smoother motion, with new frames that a neural network (RIFE) computes on a fast graphics card
 - Cropping black bars that no scene of the video uses
@@ -97,6 +98,6 @@ cargo run --release
 
 Karfunkel is free software under the [GNU General Public License, version 3 or later](LICENSE). Copyright (c) 2026 Robin Uhl.
 
-It stands on [mpv](https://mpv.io), [FFmpeg](https://ffmpeg.org), [GPUI](https://github.com/zed-industries/gpui), [hls.js](https://github.com/video-dev/hls.js), [rife.cpp](https://github.com/playeriv65/rife.cpp), [RIFE](https://github.com/hzwer/Practical-RIFE) and the authors of the upscaling shaders. The thumbnails follow [thumbfast](https://github.com/po5/thumbfast). Details and source links are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+It stands on [mpv](https://mpv.io), [FFmpeg](https://ffmpeg.org), [GPUI](https://github.com/zed-industries/gpui), [hls.js](https://github.com/video-dev/hls.js), [rife.cpp](https://github.com/playeriv65/rife.cpp), [RIFE](https://github.com/hzwer/Practical-RIFE), [whisper.cpp](https://github.com/ggml-org/whisper.cpp), [Whisper](https://github.com/openai/whisper) and the authors of the upscaling shaders. The thumbnails follow [thumbfast](https://github.com/po5/thumbfast). Details and source links are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 The name is an old German word for a glowing red gemstone.

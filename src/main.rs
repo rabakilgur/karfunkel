@@ -5,6 +5,7 @@ mod language;
 mod menus;
 mod player;
 mod settings;
+mod speech;
 mod startup;
 mod theme;
 mod update;
@@ -29,7 +30,9 @@ fn main() {
         settings::init(settings, cx);
         theme::init(cx);
         update::init(cx);
-        window::open(player::Player::new(link, cx), cx);
+        let player = player::Player::new(link, cx);
+        speech::Speech::init(player.clone(), cx);
+        window::open(player, cx);
     });
     update::finish();
 }
