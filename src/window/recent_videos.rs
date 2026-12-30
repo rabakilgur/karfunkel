@@ -194,8 +194,7 @@ impl RecentVideos {
             .id(id.clone())
             .role(Role::Button)
             .aria_label(format!("{}, {action}", video.title))
-            .track_focus(focus)
-            .tab_stop(self.free)
+            .track_focus(&focus.clone().tab_stop(self.free))
             // A press on a card must not move the window, nor a right click open the main menu.
             .occlude()
             .flex_none()
