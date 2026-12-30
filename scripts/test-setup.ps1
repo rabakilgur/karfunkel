@@ -41,8 +41,9 @@ Assert 'an update goes to the same folder' ((Get-Item $program).Length -gt 1MB)
 Assert 'and clears old files' (-not (Test-Path "$folder\shaders\old.glsl"))
 
 $settings = New-Item -ItemType File -Force "$env:APPDATA\Karfunkel\settings.json"
-New-Item -ItemType File -Force "$env:LOCALAPPDATA\Karfunkel\rife\pipelines.bin", "$env:LOCALAPPDATA\Karfunkel\intros\0" | Out-Null
-New-Item -ItemType File -Force "$env:LOCALAPPDATA\Karfunkel\recent\list.json" | Out-Null
+'rife\pipelines.bin', 'intros\0', 'recent\list.json', 'speech\model.bin', 'subtitles\0.srt' | ForEach-Object {
+    New-Item -ItemType File -Force "$env:LOCALAPPDATA\Karfunkel\$_" | Out-Null
+}
 Assert-Refused 'no uninstalling while it runs' "$folder\unins000.exe" 'running'
 Invoke-Silently "$folder\unins000.exe"
 # The uninstaller removes itself a moment after it has ended.
