@@ -2,21 +2,26 @@
 
 use std::time::{Duration, Instant};
 
-use gpui::{Context, Render, SharedString, TextAlign, Window, canvas, point, prelude::*, px, white};
+use gpui::{Context, FontWeight, Render, SharedString, TextAlign, Window, canvas, point, prelude::*, px, white};
 
 use super::pulse::{APPEARED, DURATION, FADES, RADIUS, flash};
-use crate::widgets::arrows;
+use crate::widgets::{arrows, round_arrow};
 
 /// How far the arrows move while they appear.
 const SLIDE: f32 = 0.35;
-/// How far the arrows move up for the label, as a part of `RADIUS`.
-const RAISED: f32 = 0.22;
+/// How long the round arrow turns.
+const TURN: Duration = Duration::from_millis(400);
+/// The size of the label and how wide it may get, as parts of the disc's radius.
+const TEXT: f32 = 0.46;
+const TEXT_WIDTH: f32 = 1.05;
 
 #[derive(Default)]
 pub struct Jump {
     forwards: bool,
-    /// How far the jump goes, below the arrows.
+    /// How far the jump goes, inside the round arrow. Without it there are the two straight ones.
     label: SharedString,
+    /// When the round arrow started to turn, and how many turns it had to go.
+    turn: Option<(Instant, f32)>,
     /// When the icon started to appear. `None` while there is none.
     start: Option<Instant>,
     /// Whether the key is still down. The icon stays for as long.
@@ -32,7 +37,9 @@ impl Jump {
         // Pressed again, the icon grows anew without disappearing first.
         let progress = self.progress().filter(|_| forwards == self.forwards);
         let opacity = progress.map_or(0., |progress| ((1. - progress) / (1. - FADES)).min(1.));
-        *self = Self { forwards, label: label.into(), start: started(APPEARED * opacity), held };
+        // It goes on from where it is, so that every jump of a quick series gives it another push.
+        let turn = Some((Instant::now(), 1. + progress.map_or(0., |_| self.turns_left())));
+        *self = Self { forwards, label: label.into(), turn, start: started(APPEARED * opacity), held };
         cx.notify();
     }
 
@@ -42,6 +49,13 @@ impl Jump {
             self.start = self.progress().and_then(|progress| started(progress.min(FADES)));
             cx.notify();
         }
+    }
+
+    /// How many turns the round arrow still has to go, slower and slower.
+    fn turns_left(&self) -> f32 {
+        self.turn.map_or(0., |(start, turns)| {
+            turns * (1. - start.elapsed().as_secs_f32() / TURN.as_secs_f32()).max(0.).powi(3)
+        })
     }
 
     /// How much of `DURATION` is over.
@@ -59,7 +73,8 @@ impl Render for Jump {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let limit = if self.held { FADES } else { 1. };
         let progress = self.progress().unwrap_or(1.);
-        if progress < limit {
+        let turns = self.turns_left();
+        if progress < limit || self.held && turns > 0. {
             window.request_animation_frame();
         } else if !self.held {
             self.start = None;
@@ -70,17 +85,28 @@ impl Render for Jump {
             move |bounds, (), window, cx| {
                 let inset = (bounds.size.width * 0.15).max(px(RADIUS + 20.));
                 let x = if forwards { bounds.right() - inset } else { bounds.left() + inset };
-                let shift = -SLIDE * (1. - progress).powi(3);
                 let center = point(x, bounds.center().y);
-                let raised = if label.is_empty() { 0. } else { RAISED };
-                let opacity =
-                    flash(center, progress, |place| arrows(forwards, shift, |x, y| place(x, y - raised)), window);
+                if label.is_empty() {
+                    let shift = -SLIDE * (1. - progress).powi(3);
+                    flash(center, progress, |place| arrows(forwards, shift, place), window);
+                    return;
+                }
+                let (opacity, radius) = flash(center, progress, |place| round_arrow(forwards, turns, place), window);
 
                 let mut run = window.text_style().to_run(label.len());
+                run.font.weight = FontWeight::SEMIBOLD;
                 run.color = white().opacity(opacity);
-                let line = window.text_system().shape_line(label, px(14.), &[run], None);
-                let start = center + point(line.width() / -2., px(RADIUS * 0.2));
-                if let Err(error) = line.paint(start, px(20.), TextAlign::Left, None, window, cx) {
+                let shape = |size| window.text_system().shape_line(label.clone(), size, &[run.clone()], None);
+                let mut size = px(TEXT * radius);
+                let mut line = shape(size);
+                let widest = px(TEXT_WIDTH * radius);
+                if line.width() > widest {
+                    size *= widest / line.width();
+                    line = shape(size);
+                }
+                // Digits sit a little below the middle of a line.
+                let start = center - point(line.width() / 2., size * 0.56);
+                if let Err(error) = line.paint(start, size, TextAlign::Left, None, window, cx) {
                     log::warn!("jump: {error:#}");
                 }
             },

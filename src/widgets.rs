@@ -21,7 +21,7 @@ pub use menu_rows::{
 };
 pub use panel::{Blurs, panel};
 pub use scroll_bar::scroll_bar;
-pub use shapes::{arrows, play_pause};
+pub use shapes::{arrows, play_pause, round_arrow};
 pub use slider::{Drag, GainSlider, Slider, drag_area};
 
 /// Whether the pointer is over the window. GPUI keeps the last hovered element after the pointer has left, so hover styles have to ask this too.

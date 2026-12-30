@@ -1,5 +1,7 @@
 //! Icons that move. They are drawn as paths because text cannot change its shape, and only grows by whole pixels.
 
+use std::f32::consts::TAU;
+
 use gpui::{PathBuilder, Pixels, Point};
 
 const CORNER: f32 = 0.06;
@@ -44,6 +46,39 @@ pub fn arrows(forwards: bool, shift: f32, place: impl Fn(f32, f32) -> Point<Pixe
     for arrow in ARROWS {
         rounded(&mut path, &arrow, &|x, y| place((x + shift) * direction, y));
     }
+    path
+}
+
+/// The round arrow for jumping forwards, which is clockwise, or back. `turn` moves it back by that part of a full turn. For `place` see `play_pause`, but this one takes up almost the whole unit.
+pub fn round_arrow(forwards: bool, turn: f32, place: impl Fn(f32, f32) -> Point<Pixels>) -> PathBuilder {
+    // Angles count clockwise from the top.
+    const START: f32 = 0.15 * TAU;
+    const NECK: f32 = 0.95 * TAU;
+    const TIP: f32 = 1.03 * TAU;
+    const RADIUS: f32 = 0.72;
+    const HALF_LINE: f32 = 0.045;
+    const HALF_HEAD: f32 = 0.17;
+    const STEPS: u8 = 48;
+
+    let direction = if forwards { 1. } else { -1. };
+    let corner = |angle: f32, radius: f32, rounding: f32| {
+        let (sin, cos) = (angle - turn * TAU).sin_cos();
+        [sin * radius * direction, -cos * radius, rounding]
+    };
+    let side = |radius: f32| {
+        (0..=STEPS).map(move |step| {
+            let part = f32::from(step) / f32::from(STEPS);
+            corner(START + (NECK - START) * part, radius, if step == 0 { HALF_LINE } else { 0. })
+        })
+    };
+    let head = [
+        corner(NECK, RADIUS + HALF_HEAD, CORNER),
+        corner(TIP, RADIUS, CORNER),
+        corner(NECK, RADIUS - HALF_HEAD, CORNER),
+    ];
+    let corners: Vec<_> = side(RADIUS + HALF_LINE).chain(head).chain(side(RADIUS - HALF_LINE).rev()).collect();
+    let mut path = PathBuilder::fill();
+    rounded(&mut path, &corners, &place);
     path
 }
 
