@@ -385,8 +385,8 @@ fn convert(
         let mut time = 0;
         let mut command = encoding(options, &source, encoder, partial);
         let (status, errors) = run(shared, &mut command, 20, |line| match line.split_once('=') {
-            // Both are "N/A" until ffmpeg knows them.
-            Some(("out_time_us", value)) => time = value.parse().unwrap_or(time),
+            // Both are "N/A" until ffmpeg knows them. The time goes back when the first picture comes out after some sound, and the progress must not.
+            Some(("out_time_us", value)) => time = value.parse().map_or(time, |now| time.max(now)),
             Some(("speed", value)) => speed = value.trim().trim_end_matches('x').parse().unwrap_or(speed),
             Some(("progress", _)) => on_progress(Progress::Running { fraction: fraction(time, duration), speed }),
             _ => {}
