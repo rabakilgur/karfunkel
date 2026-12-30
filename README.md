@@ -14,7 +14,7 @@ A small video player for Windows 11, built on [mpv](https://mpv.io). It plays wh
 - Optional upscaling with Anime4K, FSRCNNX, RAVU, KrigBilateral and adaptive sharpening
 - Optional smoother motion, with new frames that a neural network (RIFE) computes on a fast graphics card
 - Converting a file to another container, codec or resolution
-- Sharing the current file with browsers on your local network
+- Sharing the current file with browsers on your local network, with subtitles, a choice of qualities and a QR code
 - In English and German, with a short explanation for every setting
 
 ## Download and run
@@ -58,7 +58,7 @@ Tab moves between the buttons, and the Menu key or Shift+F10 opens the menu. The
 
 ## Sharing
 
-Sharing is off until you start it. While it is on, other devices on your network can open the address Karfunkel shows and watch the current file in their browser. Files the browser cannot play are converted while they play.
+Sharing is off until you start it. While it is on, other devices on your network can open the address Karfunkel shows and watch the current file in their browser. Files the browser cannot play are converted while they play. Subtitles come along, and a lower quality helps where the Wi-Fi is weak.
 
 Sharing uses plain HTTP and has **no password**. Anyone who can reach your computer on the network can watch the shared file, so only share on networks you trust, and stop sharing when you are done. Windows may ask you to let Karfunkel through the firewall.
 

@@ -245,8 +245,6 @@ fn page(shared: &Shared) -> String {
         _ => "",
     };
     let plays_file = media.plays_in_browsers() || !has_live;
-    let qualities = if has_live { media.qualities() } else { vec![None] };
-    let quality = if qualities.contains(&offer.quality) { offer.quality } else { qualities[0] };
     let can_show = |subtitle: &Subtitle| subtitle.is_text() || subtitle.is_picture() && has_live && media.width > 0;
     let subtitles = offer.subtitles.iter().filter(|subtitle| can_show(subtitle)).map(|subtitle| {
         json!({
@@ -261,8 +259,8 @@ fn page(shared: &Shared) -> String {
         "file": plays_file.then(|| [shared.file_url(), format!("{}{codec}", media.content_type())]),
         "live": has_live.then(|| shared.live_url()),
         "texts": shared.texts_url(),
-        "qualities": qualities.into_iter().map(quality_name).collect::<Vec<_>>(),
-        "quality": quality_name(quality),
+        "qualities": media.qualities().into_iter().map(quality_name).collect::<Vec<_>>(),
+        "quality": quality_name(media.quality(offer.quality)),
         "subtitles": subtitles.collect::<Vec<_>>(),
         "subtitle": selected.map(Subtitle::id),
     });
@@ -333,10 +331,20 @@ fn unique_number() -> u64 {
 impl Media {
     /// The qualities there are for this video, the best one first. `None` stands for the file as it is, or for a conversion in the video's own size.
     pub fn qualities(&self) -> Vec<Option<u32>> {
+        // The live conversion needs to know where it ends.
+        if !(self.duration.is_finite() && self.duration > 0.0) {
+            return vec![None];
+        }
         let lower = QUALITIES.into_iter().filter(|&quality| self.is_larger_than(quality)).map(Some);
         // The conversion ends at 1080p, so a larger video that needs it is not there in its own size.
         let has_original = self.plays_in_browsers() || !self.is_larger_than(QUALITIES[0]);
         has_original.then_some(None).into_iter().chain(lower).collect()
+    }
+
+    /// The quality that viewers get if they are to start with `wanted`.
+    pub fn quality(&self, wanted: Option<u32>) -> Option<u32> {
+        let qualities = self.qualities();
+        if qualities.contains(&wanted) { wanted } else { qualities[0] }
     }
 
     fn is_larger_than(&self, quality: u32) -> bool {
@@ -484,7 +492,12 @@ mod tests {
 
     #[test]
     fn only_lower_qualities_are_offered() {
-        let video = |width, height, video| Media { width, height, ..media("a.mp4", MP4, Some(video), Some("aac")) };
+        let video = |width, height, video| Media {
+            width,
+            height,
+            duration: 10.0,
+            ..media("a.mp4", MP4, Some(video), Some("aac"))
+        };
         for (width, height, expected) in [
             (3840, 2160, &[1080, 720, 480, 360][..]),
             // Without its black bars, this one is still a 4K film.

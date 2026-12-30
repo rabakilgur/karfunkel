@@ -1,21 +1,21 @@
 //! A code that phones read with their camera.
 
-use gpui::{Bounds, IntoElement, ParentElement as _, Pixels, Styled as _, black, canvas, div, fill, point, px, white};
+use gpui::{Bounds, Div, ParentElement as _, Pixels, Styled as _, black, canvas, div, fill, point, px, white};
 use qrcodegen::{QrCode, QrCodeEcc};
 
 /// Phones need this much light around the code, in modules, as its squares are called.
 const MARGIN: i32 = 4;
 
-/// Dark on light whatever the colours around it are, because not every phone reads it the other way round. `None` if the text is too long.
-pub fn qr_code(text: &str, size: Pixels) -> Option<impl IntoElement> {
+/// Dark on light whatever the colours around it are, because not every phone reads it the other way round. `module` is the size of one of its squares. `None` if the text is too long.
+pub fn qr_code(text: &str, module: Pixels) -> Option<Div> {
     let code = QrCode::encode_text(text, QrCodeEcc::Medium).ok()?;
     let runs = dark_runs(&code);
-    let modules = (code.size() + 2 * MARGIN) as f32;
+    let size = module * (code.size() + 2 * MARGIN) as f32;
     let paint = move |bounds: Bounds<Pixels>, (): (), window: &mut gpui::Window, _: &mut gpui::App| {
         let scale = window.scale_factor();
         // Whole pixels of the screen, as there would be fine lines between the squares otherwise.
-        let edge = |start: Pixels, module: i32| {
-            px(((f32::from(start) + f32::from(size) * (module + MARGIN) as f32 / modules) * scale).round() / scale)
+        let edge = |start: Pixels, index: i32| {
+            px((f32::from(start + module * (index + MARGIN) as f32) * scale).round() / scale)
         };
         for &(row, first, end) in &runs {
             let from = point(edge(bounds.left(), first), edge(bounds.top(), row));
