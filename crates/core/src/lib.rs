@@ -6,6 +6,7 @@ pub mod interpolation;
 pub mod intros;
 pub mod mpv;
 pub mod paths;
+pub mod poster;
 pub mod share;
 pub mod speech;
 pub mod thumbnails;

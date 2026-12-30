@@ -11,6 +11,7 @@ use crate::{
     icons,
     language::{self, Language, Text, number, tr},
     menus::tracks::{LANGUAGES, language as language_name},
+    recent,
     settings::{self, Intros, Quality},
     theme,
     update::updates,
@@ -164,6 +165,7 @@ impl SettingsPanel {
     }
 
     pub(super) fn general(cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let recent = settings::get(cx).show_recent;
         let choose = cx.processor(|_, language: Language, _, cx| {
             language::choose(language);
             settings::update(cx, |settings| settings.language = language);
@@ -192,6 +194,19 @@ impl SettingsPanel {
                 lets_go,
                 cx.listener(move |_, _, _, cx| {
                     settings::update(cx, |settings| settings.pin_while_playing = !lets_go);
+                }),
+                cx,
+            ),
+            toggle(
+                tr("Show recent videos"),
+                tr(
+                    "The start screen shows what you watched last, and a click goes on where you stopped. Switched off, Karfunkel also forgets the list and its pictures.",
+                ),
+                tr("Only on this computer"),
+                recent,
+                cx.listener(move |_, _, _, cx| {
+                    settings::update(cx, |settings| settings.show_recent = !recent);
+                    recent::switch(!recent);
                 }),
                 cx,
             ),

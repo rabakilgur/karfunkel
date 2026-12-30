@@ -7,7 +7,7 @@ use crate::{
     icons,
     language::tr,
     menus, theme,
-    widgets::{icon, panel},
+    widgets::{icon, panel, push_button},
 };
 
 fn centered() -> gpui::Div {
@@ -18,34 +18,28 @@ impl PlayerWindow {
     /// Nothing is open.
     pub(super) fn idle_screen(&self, cx: &mut Context<Self>) -> AnyElement {
         let free = !self.covered(cx);
+        let recent = !self.recent.update(cx, |recent, _| {
+            recent.free = free;
+            recent.is_empty()
+        });
+        let open = push_button(tr("Open file"), recent, cx)
+            .tab_stop(free)
+            // A press on the button must not move the window.
+            .occlude()
+            .on_click(cx.listener(|this, _, _, cx| menus::open_dialog(&this.player, cx)));
+        let hint = div().text_color(theme::muted()).child(tr("Drop a video here"));
+        if recent {
+            return centered()
+                .gap(px(16.))
+                .child(div().flex().items_center().gap(px(14.)).child(open).child(hint))
+                .child(self.recent.clone())
+                .into_any_element();
+        }
         centered()
             .gap(px(12.))
             .child(icon(icons::VIDEO, 40.).text_color(theme::muted().alpha(0.4)))
-            .child(div().text_size(px(15.)).text_color(theme::muted()).child(tr("Drop a video here")))
-            .child(
-                div()
-                    .id("open-file")
-                    .role(gpui::Role::Button)
-                    .aria_label(tr("Open file"))
-                    .focusable()
-                    .tab_stop(free)
-                    .mt(px(4.))
-                    .h(px(32.))
-                    .px(px(16.))
-                    .rounded(px(5.))
-                    .flex()
-                    .items_center()
-                    .bg(theme::pressed())
-                    .border_1()
-                    .border_color(theme::border())
-                    .hover(|style| style.bg(theme::hover()))
-                    .active(|style| style.bg(theme::pressed()).text_color(theme::muted()))
-                    .focus_visible(|style| style.border_color(theme::text()))
-                    // A press on the button must not move the window.
-                    .occlude()
-                    .on_click(cx.listener(|this, _, _, cx| menus::open_dialog(&this.player, cx)))
-                    .child(tr("Open file")),
-            )
+            .child(hint.text_size(px(15.)))
+            .child(open.mt(px(4.)))
             .into_any_element()
     }
 

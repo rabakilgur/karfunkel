@@ -31,6 +31,7 @@ mod details;
 mod equalizer;
 mod picture;
 mod playback;
+mod recent;
 mod sections;
 mod settings;
 pub mod share;
@@ -42,6 +43,7 @@ pub mod transcode;
 pub use audio::{BOOSTED, audio};
 pub use picture::picture;
 pub use playback::main;
+pub use recent::recent;
 pub use subtitles::subtitles;
 
 /// The height of the row that leads back, and the line below it.

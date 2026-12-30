@@ -462,7 +462,7 @@ fn hardware_encoder() -> Option<&'static str> {
 }
 
 /// Maps HDR to SDR so that SDR white keeps its brightness and highlights are compressed.
-fn tone_mapping(transfer: &str) -> String {
+pub(crate) fn tone_mapping(transfer: &str) -> String {
     // shortcut: Dolby Vision without an HDR10 layer gets wrong colours, use libplacebo once the bundled ffmpeg has it.
     format!(
         "zscale=tin={transfer}:min=bt2020nc:pin=bt2020:t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,\

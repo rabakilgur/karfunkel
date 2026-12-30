@@ -16,7 +16,7 @@ use windows::Win32::{
 
 use crate::{
     language::tr,
-    menus::{Anchor, Menu, Page, share, transcode},
+    menus::{self, Anchor, Menu, Page, share, transcode},
     player::{Player, PlayerEvent},
     settings, startup, theme,
     video_layer::{SwapChain, VideoLayer},
@@ -35,6 +35,7 @@ mod native;
 mod pulse;
 mod rate;
 mod ratio;
+mod recent_videos;
 mod screens;
 mod seek_bar;
 mod strip;
@@ -47,6 +48,8 @@ pub use controls::time_text;
 use intro::Intro;
 use jump::Jump;
 use pulse::Pulse;
+pub use recent_videos::RecentVideos as Recent;
+use recent_videos::RecentVideos;
 use seek_bar::SeekBar;
 use sync::Wanted;
 use toast::Toast;
@@ -121,6 +124,7 @@ pub struct PlayerWindow {
     intro: Intro,
     seek_bar: Entity<SeekBar>,
     toast: Entity<Toast>,
+    recent: Entity<RecentVideos>,
     menu: Option<Entity<Menu>>,
     sheet: Entity<Sheet>,
 
@@ -231,6 +235,13 @@ impl PlayerWindow {
             false
         });
 
+        let recent = RecentVideos::new(player.clone(), cx);
+        cx.subscribe_in(&recent, window, |this, recent, menu: &recent_videos::Menu, window, cx| {
+            let page = menus::recent(recent.clone(), menu.path.clone());
+            this.open_menu(Anchor::Pointer(menu.position), page, window, cx);
+        })
+        .detach();
+
         let pulse = Pulse::new(&player, cx);
         cx.observe(&pulse, |this, _, cx| this.follow_settings(cx)).detach();
         let mut this = Self {
@@ -239,6 +250,7 @@ impl PlayerWindow {
             jump: cx.new(|_| Jump::default()),
             intro: Intro::default(),
             toast: Toast::new(player.clone(), cx),
+            recent,
             player,
             handle,
             focus,
@@ -315,7 +327,7 @@ impl PlayerWindow {
     fn open_menu(
         &mut self,
         anchor: Anchor,
-        page: fn(&mut Menu, &mut Window, &mut Context<Menu>) -> Page,
+        page: impl Fn(&mut Menu, &mut Window, &mut Context<Menu>) -> Page + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {

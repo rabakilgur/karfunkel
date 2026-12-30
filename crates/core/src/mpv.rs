@@ -72,6 +72,8 @@ pub enum Event {
     /// Playback resumed after a load or a seek.
     PlaybackRestart,
     VideoReconfig,
+    /// mpv waits for `Mpv::continue_hook` with this number.
+    Hook(u64),
     /// An observed property changed. The value is `Node::None` while it is unavailable.
     Property {
         name: String,
@@ -185,6 +187,20 @@ impl Mpv {
             .with_context(|| format!("observing mpv property {name}"))
     }
 
+    /// Makes mpv stop at a point such as `on_load`, before it opens a file, and send `Event::Hook`.
+    pub fn add_hook(&self, name: &str) -> Result<()> {
+        let c_name = CString::new(name)?;
+        // SAFETY: the handle is live and the name terminated.
+        check(unsafe { (api().hook_add)(self.handle, 0, c_name.as_ptr(), 0) })
+            .with_context(|| format!("mpv hook {name}"))
+    }
+
+    /// Lets mpv go on after a hook.
+    pub fn continue_hook(&self, id: u64) -> Result<()> {
+        // SAFETY: the handle is live; mpv refuses unknown numbers.
+        check(unsafe { (api().hook_continue)(self.handle, id) })
+    }
+
     /// Sends mpv's log messages of at least `level` as `Event::Log`.
     pub fn request_log(&self, level: &str) -> Result<()> {
         let level = CString::new(level)?;
@@ -222,6 +238,7 @@ impl Mpv {
                     };
                     Event::Property { name: text(property.name), value }
                 }
+                ffi::EVENT_HOOK => Event::Hook((*event.data.cast::<ffi::RawHook>()).id),
                 ffi::EVENT_LOG_MESSAGE => {
                     let log = &*event.data.cast::<ffi::RawLogMessage>();
                     Event::Log { level: text(log.level), prefix: text(log.prefix), text: text(log.text) }

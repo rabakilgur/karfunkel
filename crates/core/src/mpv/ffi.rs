@@ -23,6 +23,7 @@ pub const EVENT_FILE_LOADED: c_int = 8;
 pub const EVENT_VIDEO_RECONFIG: c_int = 17;
 pub const EVENT_PLAYBACK_RESTART: c_int = 21;
 pub const EVENT_PROPERTY_CHANGE: c_int = 22;
+pub const EVENT_HOOK: c_int = 25;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -73,6 +74,12 @@ pub struct RawProperty {
 pub struct RawEndFile {
     pub reason: c_int,
     pub error: c_int,
+}
+
+#[repr(C)]
+pub struct RawHook {
+    pub name: *const c_char,
+    pub id: u64,
 }
 
 #[repr(C)]
@@ -127,6 +134,8 @@ api! {
     get_property = "mpv_get_property": fn(*mut c_void, *const c_char, c_int, *mut c_void) -> c_int;
     free_node_contents = "mpv_free_node_contents": fn(*mut RawNode);
     observe_property = "mpv_observe_property": fn(*mut c_void, u64, *const c_char, c_int) -> c_int;
+    hook_add = "mpv_hook_add": fn(*mut c_void, u64, *const c_char, c_int) -> c_int;
+    hook_continue = "mpv_hook_continue": fn(*mut c_void, u64) -> c_int;
     request_log_messages = "mpv_request_log_messages": fn(*mut c_void, *const c_char) -> c_int;
     wait_event = "mpv_wait_event": fn(*mut c_void, f64) -> *mut RawEvent;
     wakeup = "mpv_wakeup": fn(*mut c_void);

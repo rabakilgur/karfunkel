@@ -78,6 +78,7 @@ pub const PAUSE_SOLID: &str = "\u{F8AE}";
 pub const CROP: &str = "\u{E7A8}";
 pub const LOCK: &str = "\u{E72E}";
 pub const PLAY_OUTLINE: &str = "\u{E768}";
+pub const DELETE: &str = "\u{E74D}";
 pub const EXTERNAL: &str = "\u{E8A7}";
 pub const KEYBOARD: &str = "\u{E765}";
 pub const FOLDER: &str = "\u{E8DE}";

@@ -9,6 +9,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
     thread,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Result, anyhow};
@@ -28,6 +29,7 @@ use windows::Win32::{
 
 use crate::{
     language::{message, tr},
+    recent,
     settings::{self, Defaults, Settings},
     speech::TITLE,
     startup,
@@ -213,7 +215,14 @@ impl Player {
     /// Plays files or URLs in place of the current ones. Subtitles among them join their video, and on their own the one that is open.
     pub fn open(&self, files: Vec<String>, cx: &App) {
         let (link, folder, number) = (self.link.clone(), settings::get(cx).play_folder, self.link.next_opening(&files));
-        cx.background_executor().spawn(async move { link.open(files, folder, number) }).detach();
+        cx.background_executor().spawn(async move { link.open(files, None, folder, number) }).detach();
+    }
+
+    /// Plays a file from this time on, whatever position mpv has saved for it.
+    pub fn open_at(&self, file: String, time: f64, cx: &App) {
+        let files = vec![file];
+        let (link, folder, number) = (self.link.clone(), settings::get(cx).play_folder, self.link.next_opening(&files));
+        cx.background_executor().spawn(async move { link.open(files, Some(time), folder, number) }).detach();
     }
 
     /// Adds files with subtitles to the open video and shows the last of them.
@@ -323,8 +332,8 @@ pub struct Link {
     seconds_per_pixel: AtomicU64,
     /// Counts how often files were opened.
     openings: AtomicU64,
-    /// The one local file the user opened, until it plays or fails.
-    opened: Mutex<Option<String>>,
+    /// The one local file the user opened, until it plays or fails, and where to start if not where mpv would.
+    opened: Mutex<Option<(String, Option<f64>)>>,
     intro: Mutex<Intro>,
     /// Videos that were opened together with subtitles, and those.
     subtitles: Mutex<Vec<(String, String)>>,
@@ -411,7 +420,7 @@ pub fn start(files: Vec<String>, settings: Settings) -> Arc<Link> {
     spawn("mpv", Box::new(move || run(&shared, &settings, &sender)));
     if !files.is_empty() {
         let (shared, number) = (link.clone(), link.next_opening(&files));
-        spawn("open", Box::new(move || shared.open(files, folder, number)));
+        spawn("open", Box::new(move || shared.open(files, None, folder, number)));
     }
     link
 }
@@ -444,7 +453,7 @@ impl Link {
         if let Connection::Ready(mpv) = &*self.connection() { Some(mpv.clone()) } else { None }
     }
 
-    fn opened(&self) -> MutexGuard<'_, Option<String>> {
+    fn opened(&self) -> MutexGuard<'_, Option<(String, Option<f64>)>> {
         self.opened.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
@@ -521,7 +530,7 @@ impl Link {
     }
 
     /// Looking at the files may take minutes when a network drive is gone, so this never runs on the main thread, nor does anything wait for it.
-    fn open(&self, files: Vec<String>, folder: bool, number: u64) {
+    fn open(&self, files: Vec<String>, start: Option<f64>, folder: bool, number: u64) {
         let (subtitles, files): (Vec<_>, Vec<_>) = files.into_iter().map(absolute).partition(|file| is_subtitles(file));
         if files.is_empty() {
             return self.add_subtitles(&subtitles);
@@ -537,7 +546,7 @@ impl Link {
         if number != self.openings.load(Ordering::Relaxed) {
             return;
         }
-        *opened = single;
+        *opened = single.map(|file| (file, start));
         *self.subtitles() = subtitles.into_iter().map(|file| (video_of(&file, &files).to_owned(), file)).collect();
         self.send(Request::Set("autocreate-playlist".into(), if siblings { "same" } else { "no" }.into()));
         self.send(Request::Set("directory-mode".into(), if siblings { "ignore" } else { "auto" }.into()));
@@ -776,6 +785,7 @@ fn connect(settings: &Settings) -> Result<(Mpv, bool, Defaults)> {
     for name in OBSERVED {
         mpv.observe(name)?;
     }
+    mpv.add_hook("on_load")?;
     Ok((mpv, ignored, defaults))
 }
 
@@ -813,6 +823,22 @@ fn offer_created_subtitles(link: &Arc<Link>, mpv: &Arc<Mpv>, path: &str, chosen:
             link.add_created_subtitles(&mpv, &video, &subtitles, std::mem::take(&mut select));
         }
     });
+}
+
+/// A video shown for less than this was only passed on the way to another one, and is not remembered.
+const SKIMMED: Duration = Duration::from_secs(3);
+
+/// What the start screen needs to know about the file that plays. Only for videos on a drive, not for music and pictures.
+fn recent_video(mpv: &Mpv, path: &str) -> Option<recent::Video> {
+    let track = mpv.get("current-tracks/video");
+    let moves = !track.get("image").as_bool()? && !track.get("albumart").as_bool()?;
+    (moves && Path::new(path).is_absolute()).then(|| recent::Video {
+        path: path.to_owned(),
+        title: mpv.get("media-title").as_str().unwrap_or(path).to_owned(),
+        position: 0.,
+        duration: mpv.get("duration").as_f64().unwrap_or(0.),
+        gamma: mpv.get("video-params/gamma").as_str().unwrap_or_default().to_owned(),
+    })
 }
 
 /// Waits for mpv's events until it shuts down. The channel closes at the end, which quits the app.
@@ -855,6 +881,9 @@ fn run(link: &Arc<Link>, settings: &Settings, updates: &Sender<Update>) {
     let (mut finished, mut watched) = (false, false);
     let mut chosen_subtitles = None;
     let mut path = String::new();
+    // The video that plays, and since when. mpv forgets the position before it says that the file has ended.
+    let mut watching: Option<(recent::Video, Instant)> = None;
+    let mut position = 0.;
     let mut first_error = String::new();
     let (mut sent_time, mut sent_buffered, mut network) = (0., 0., false);
     // The address is only good until mpv sets up its output again, which may be before the window gets to it. A reference is good for longer.
@@ -891,6 +920,9 @@ fn run(link: &Arc<Link>, settings: &Settings, updates: &Sender<Update>) {
                     }
                     shows
                 };
+                if name == "time-pos" {
+                    position = value.as_f64().unwrap_or(position);
+                }
                 if name == "time-pos"
                     && let Some(time) = value.as_f64()
                     && let Some(inside) = link.intro().pass(time)
@@ -926,11 +958,25 @@ fn run(link: &Arc<Link>, settings: &Settings, updates: &Sender<Update>) {
                 finished = false;
                 path = mpv.get("path").as_str().unwrap_or_default().to_owned();
                 chosen_subtitles = mpv.get("options/sid").as_i64();
+                position = 0.;
                 first_error.clear();
                 link.time.store(0, Ordering::Relaxed);
                 link.buffered.store(0, Ordering::Relaxed);
                 link.intro().set(None, 0.);
                 send(Update::FileStarted);
+            }
+            Event::Hook(id) => {
+                let path = mpv.get("path");
+                // As an option of `loadfile`, it would get lost when mpv adds the rest of the folder.
+                if let Some((file, Some(start))) = &*link.opened()
+                    && path.as_str() == Some(file)
+                    && let Err(error) = mpv.set("file-local-options/start", format!("{start:.3}"))
+                {
+                    log::error!("{error:#}");
+                }
+                if let Err(error) = mpv.continue_hook(id) {
+                    log::error!("{error:#}");
+                }
             }
             Event::FileLoaded => {
                 watched = is_over(&mpv.get("start"), &mpv.get("duration"));
@@ -948,6 +994,9 @@ fn run(link: &Arc<Link>, settings: &Settings, updates: &Sender<Update>) {
                 startup::trace_once("first video frame");
                 link.follow_replay(&mpv, true);
                 link.opened().take();
+                if watching.is_none() {
+                    watching = recent_video(&mpv, &path).map(|video| (video, Instant::now()));
+                }
                 // mpv also resumes what was watched to the end, and would only show the last picture.
                 if std::mem::take(&mut watched) {
                     Request::Command(["seek", "0", "absolute+exact"].map(str::to_owned).into()).run(&mpv);
@@ -955,20 +1004,23 @@ fn run(link: &Arc<Link>, settings: &Settings, updates: &Sender<Update>) {
                 }
                 send(Update::PlaybackStarted);
             }
-            Event::EndFile(EndReason::Error(reason)) => {
+            Event::EndFile(reason) => {
+                finished = reason == EndReason::Finished;
+                if let Some((video, since)) = watching.take()
+                    && (finished || since.elapsed() > SKIMMED)
+                {
+                    recent::add(recent::Video { position, ..video });
+                }
                 link.leave_replay(mpv.get("options/sid").as_i64());
+                let EndReason::Error(reason) = reason else { continue };
                 log::error!("{path}: {reason}");
                 let reason = why(&reason, &first_error);
                 // The rest of the folder must not play in place of the file the user asked for.
-                if link.opened().take().is_some_and(|opened| Path::new(&opened) == Path::new(&path)) {
+                if link.opened().take().is_some_and(|(opened, _)| Path::new(&opened) == Path::new(&path)) {
                     Request::Command(vec!["stop".into()]).run(&mpv);
                 }
                 let name = file_name(&path);
                 send(Update::Event(PlayerEvent::Failed(tr("Can't play {}: {}").with(&[&name, &message(reason)]))));
-            }
-            Event::EndFile(reason) => {
-                finished = reason == EndReason::Finished;
-                link.leave_replay(mpv.get("options/sid").as_i64());
             }
             Event::Log { level, prefix, text } => {
                 let text = text.trim();
@@ -1024,15 +1076,15 @@ mod tests {
         let (a, b) = (vec![r"C:\a.mkv".to_owned()], vec![r"C:\b.mkv".to_owned()]);
         let (slow, quick) = (link.next_opening(&a), link.next_opening(&b));
         assert_eq!(link.next_opening(&[r"C:\b.srt".into()]), quick, "subtitles leave the video alone");
-        link.open(b, false, quick);
-        link.open(a, false, slow);
+        link.open(b, Some(38.), false, quick);
+        link.open(a, None, false, slow);
         let Connection::Waiting(requests) = &*link.connection() else { unreachable!() };
         let commands: Vec<_> = requests
             .iter()
             .filter_map(|request| if let Request::Command(args) = request { Some(args) } else { None })
             .collect();
         assert_eq!(commands, [&["loadfile", r"C:\b.mkv", "replace"]]);
-        assert_eq!(link.opened().as_deref(), Some(r"C:\b.mkv"));
+        assert_eq!(*link.opened(), Some((r"C:\b.mkv".into(), Some(38.))));
     }
 
     const VIDEO: &str = "av://lavfi:testsrc2=d=60";
@@ -1067,12 +1119,12 @@ mod tests {
         std::fs::write(&file, "1\n00:00:00,000 --> 00:01:00,000\nHello\n").unwrap();
         let (link, _sender, mpv) = silent();
         let subtitles = file.to_string_lossy().into_owned();
-        link.open(vec![subtitles.clone()], false, 0);
+        link.open(vec![subtitles.clone()], None, false, 0);
         assert_eq!(messages(&link), ["Open a video first, then its subtitles"]);
-        link.open(vec![VIDEO.into()], false, 0);
+        link.open(vec![VIDEO.into()], None, false, 0);
         wait_for(&mpv, |event| *event == Event::FileLoaded);
         mpv.set("sub-visibility", false).unwrap();
-        link.open(vec![subtitles.clone(), subtitles, "missing.srt".into()], false, 0);
+        link.open(vec![subtitles.clone(), subtitles, "missing.srt".into()], None, false, 0);
         std::fs::remove_file(&file).unwrap();
         assert_eq!(messages(&link), ["There are no subtitles in missing.srt"]);
         assert_eq!(mpv.get("sub-visibility").as_bool(), Some(true));

@@ -1,7 +1,7 @@
 //! Serves the current file to browsers on the local network.
 
 mod http;
-mod live;
+pub(crate) mod live;
 mod subtitles;
 
 use std::{

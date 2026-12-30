@@ -4,6 +4,7 @@ mod icons;
 mod language;
 mod menus;
 mod player;
+mod recent;
 mod settings;
 mod speech;
 mod startup;
@@ -24,6 +25,7 @@ fn main() {
     // libmpv takes about as long to load as the window takes to open, so both happen at once.
     let settings = settings::load();
     language::choose(settings.language);
+    recent::switch(settings.show_recent);
     let files = std::env::args_os().skip(1).map(|file| file.to_string_lossy().into_owned()).collect();
     let link = player::start(files, settings.clone());
     gpui_platform::application().run(move |cx| {
