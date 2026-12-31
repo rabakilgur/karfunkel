@@ -33,6 +33,8 @@ pub const TEXTS: &[(&str, &str)] = &[
     ("Karfunkel", "Karfunkel"),
     // Window
     ("Drop a video here", "Video hier ablegen"),
+    ("or", "oder"),
+    ("or drop a video here", "oder Video hier ablegen"),
     ("Continue at {}", "Bei {} fortsetzen"),
     ("Start over", "Von vorn"),
     ("Playlist", "Wiedergabeliste"),

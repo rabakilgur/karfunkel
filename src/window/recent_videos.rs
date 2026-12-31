@@ -30,8 +30,10 @@ const GAP: f32 = 16.;
 const TITLE: f32 = 24.;
 /// Space beside the cards.
 const MARGIN: f32 = 24.;
-/// What the start screen needs above and below the cards: the title bar, the button to open a file, the gear.
-const REST: f32 = 32. + 32. + 16. + 40.;
+/// The narrowest and the widest gap between the button to open a file and the cards.
+pub const ABOVE: (f32, f32) = (16., 64.);
+/// What the start screen needs above and below the cards: the title bar, the button, the gap, the gear.
+const REST: f32 = 32. + 32. + ABOVE.0 + 40.;
 /// Until then, a drive that does not answer keeps the places of its videos, so that the others don't move.
 const PATIENCE: Duration = Duration::from_millis(1500);
 

@@ -2,7 +2,7 @@
 
 use gpui::{AnyElement, Context, FontWeight, div, prelude::*, px};
 
-use super::PlayerWindow;
+use super::{PlayerWindow, recent_videos::ABOVE};
 use crate::{
     icons,
     language::tr,
@@ -28,19 +28,30 @@ impl PlayerWindow {
             // A press on the button must not move the window.
             .occlude()
             .on_click(cx.listener(|this, _, _, cx| menus::open_dialog(&this.player, cx)));
-        let hint = div().text_color(theme::muted()).child(tr("Drop a video here"));
+        let hint = |text| div().text_color(theme::muted()).child(text);
         if recent {
             return centered()
-                .gap(px(16.))
-                .child(div().flex().items_center().gap(px(14.)).child(open).child(hint))
+                // Stays clear of the title bar and the gear, so that the gap shrinks in a small window.
+                .py(px(40.))
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(open)
+                        .child(hint(tr("or drop a video here"))),
+                )
+                .child(div().h(px(ABOVE.1)).min_h(px(ABOVE.0)))
                 .child(self.recent.clone())
                 .into_any_element();
         }
         centered()
-            .gap(px(12.))
-            .child(icon(icons::VIDEO, 40.).text_color(theme::muted().alpha(0.4)))
-            .child(hint.text_size(px(15.)))
-            .child(open.mt(px(4.)))
+            .gap(px(8.))
+            .child(icon(icons::VIDEO, 40.).mb(px(4.)).text_color(theme::muted().alpha(0.4)))
+            .child(hint(tr("Drop a video here")).text_size(px(15.)))
+            .child(hint(tr("or")))
+            .child(open)
             .into_any_element()
     }
 
