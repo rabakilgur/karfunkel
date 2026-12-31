@@ -53,6 +53,8 @@ pub struct Source {
     pub is_video: bool,
     /// The untouched file and its type, unless another quality or subtitles made of pictures are wanted.
     pub file: Option<(String, &'static str)>,
+    /// The same file with nothing better than HDR10, for TVs that show HDR10+ and Dolby Vision in grey.
+    pub plain: Option<String>,
     /// Whether browsers can play that file, and so can Chromecasts.
     pub plays_in_browsers: bool,
     /// The folder of the converted version.

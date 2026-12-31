@@ -234,7 +234,8 @@ fn a_dlna_tv_plays_a_file_as_it_is() {
     room.cast.load(1, share.source("Film & \"more\" <1>".into(), None), 20., true);
     plays_and_obeys(&room, 20.);
     let screen = room.tv.screen().clone();
-    assert!(screen.url.as_ref().unwrap().contains("/video/"), "{screen:#?}");
+    let url = screen.url.as_ref().unwrap();
+    assert!(url.contains("/video/") && !url.contains("/hdr10/"), "{screen:#?}");
     assert!(screen.subtitles.len() == 1 && screen.has("fetch 200 /subtitles/") == 1, "{screen:#?}");
     let tv = room.tv.clone();
     drop(room);
@@ -284,7 +285,8 @@ fn a_tv_by_hisense_jumps_and_shows_subtitles() {
     }
     assert_eq!(last.unwrap().phase, Phase::Playing);
     let screen = room.tv.screen().clone();
-    assert!(screen.url.as_ref().unwrap().contains("/video/") && screen.time() > 44., "{screen:#?}");
+    // It shows HDR10+ and Dolby Vision in grey.
+    assert!(screen.url.as_ref().unwrap().contains("/hdr10/") && screen.time() > 44., "{screen:#?}");
 }
 
 #[test]

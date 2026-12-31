@@ -390,6 +390,7 @@ impl Receiver for Renderer {
         let file = source.file.as_ref().and_then(|(path, kind)| {
             // Without a converted version, it is worth a try.
             let kind = named(kind).or(source.stream.is_none().then_some(*kind))?;
+            let path = source.plain.as_ref().filter(|_| self.services.is_vidaa).unwrap_or(path);
             Some(Clip { form: Form::File, url: format!("{base}{path}"), kind })
         });
         let folder = burnt.or(source.stream.as_ref()).map(|path| format!("{base}{path}"));
