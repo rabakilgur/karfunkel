@@ -54,6 +54,7 @@ The shortcuts page reads the bindings mpv really uses, leaves out keys the windo
 - Windows names refresh rates by whole numbers: 59 stands for 59.94 Hz. `rate::exact` turns them back, for mpv as well.
 - The pin is mpv's `ontop` and stays what the user has chosen, also while the window lets go in a pause.
 - A window that is locked to the shape of the video still differs from it by a part of a pixel, and mpv rounds the picture down, which left a black line at one edge. While the shapes match, `ratio.rs` therefore switches mpv's `keepaspect` off, so that the picture is drawn into the whole window. "Zoom to fill" shows as on then, but `panscan`, which stands for the user's choice and is remembered, stays as it is.
+- The media keys reach mpv through Windows' media controls. libmpv leaves those out unless `media-controls` is set.
 
 ## Thumbnails
 

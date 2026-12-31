@@ -23,7 +23,7 @@ A small video player for Windows 11, built on [mpv](https://mpv.io). It plays wh
 - A window that keeps the shape of the video, and a pin that can let go while you pause
 - A refresh rate of the screen that suits the video, if you want that in fullscreen
 - Pausing by itself when headphones disconnect or the computer is locked
-- Play, pause and next in the preview of the taskbar
+- Media keys, and play, pause and next in the preview of the taskbar
 - Converting a file to another container, codec or resolution
 - Sharing the current file with browsers on your local network, with subtitles, a choice of qualities and a QR code
 - Playing on a TV with Chromecast or DLNA, with the window or a phone as the remote control

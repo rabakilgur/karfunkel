@@ -64,6 +64,8 @@ const DEFAULTS: &[(&str, &str)] = &[
     // Seeking back from the end plays on.
     ("keep-open-pause", "no"),
     ("input-default-bindings", "yes"),
+    // The media keys, and the controls that Windows shows with the volume. libmpv leaves them out by default.
+    ("media-controls", "yes"),
     ("osd-font", "Segoe UI"),
     // The window sets the size and the margins in real pixels, so the text stays small in a large window.
     ("osd-scale-by-window", "no"),
