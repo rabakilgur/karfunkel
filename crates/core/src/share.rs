@@ -191,9 +191,12 @@ impl Share {
         let burnt = shown.filter(|subtitle| subtitle.is_picture() && media.width > 0);
         // Unlike browsers, a TV may play a large file as it is, and decides that itself.
         let untouched = media.quality(quality, true).is_none();
-        // Few TVs play a conversion above Full HD, not even if it is so little larger that the list leaves Full HD out.
-        let converted = media.converted_quality(quality.filter(|&quality| quality <= EASY));
-        let converted = converted.or((media.scale(Some(EASY)) < 1.0).then_some(EASY));
+        // Not every TV plays a conversion above Full HD, and only a fast computer makes one in time. So it has to be chosen, and there is always a smaller one. That includes a video that is so little larger that the list leaves Full HD out.
+        let is_large = media.scale(Some(EASY)) < 1.0;
+        let smaller = media.converted_quality(quality.filter(|&quality| quality <= EASY));
+        let smaller = smaller.or(is_large.then_some(EASY));
+        let converted = if quality.is_some_and(|quality| quality > EASY) { None } else { smaller };
+        let address = |quality| format!("{}{}", shared.live_url(), quality_name(quality));
         let texts: Vec<_> = offer.subtitles.iter().filter(|subtitle| subtitle.is_text()).collect();
         // TVs play the first sound track, as browsers do. Another one has to come first for that.
         let has_sound = shared.sound.is_some() || media.audio_stream.is_none_or(|index| index <= 1);
@@ -212,6 +215,7 @@ impl Share {
             plain: has_file.then(|| shared.file_url(&format!("hdr10/{sound}"))),
             plays_in_browsers: media.plays_in_browsers(),
             stream: folder(burnt),
+            smaller: (converted != smaller).then(|| [address(converted), address(smaller)]),
             subtitles: texts
                 .iter()
                 .enumerate()
@@ -420,7 +424,7 @@ impl Media {
         if !(self.duration.is_finite() && self.duration > 0.0) {
             return vec![None];
         }
-        // A TV may play a large file as it is, but few TVs play a conversion above Full HD.
+        // A TV may play a large file as it is, but not every TV plays a conversion above Full HD.
         let most = if for_tv { EASY } else { QUALITIES[0] };
         let lower = QUALITIES.into_iter().filter(|&quality| quality <= most && self.is_larger_than(quality)).map(Some);
         // A conversion in a larger size would not play.

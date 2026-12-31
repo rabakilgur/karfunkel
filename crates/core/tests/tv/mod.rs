@@ -188,7 +188,7 @@ impl Tv {
         needs_cors: bool,
         done: impl FnOnce(bool) + Send + 'static,
     ) {
-        let refused = kind.contains(&self.screen().refuses);
+        let refused = [kind, &url].iter().any(|text| text.contains(&self.screen().refuses));
         let tv = self.clone();
         thread::spawn(move || {
             let slow = tv.screen().slow;

@@ -59,6 +59,8 @@ pub struct Source {
     pub plays_in_browsers: bool,
     /// The folder of the converted version.
     pub stream: Option<String>,
+    /// If that is larger than every TV can play: what its address begins with, and what the same in Full HD begins with.
+    pub smaller: Option<[String; 2]>,
     pub subtitles: Vec<Text>,
     /// The index of those to show.
     pub shown: Option<usize>,
@@ -138,7 +140,7 @@ pub enum End {
 
 enum Command {
     /// The source with its number, the position to start at, and whether it plays.
-    Load(u64, Source, f64, bool),
+    Load(u64, Box<Source>, f64, bool),
     Order(Order),
 }
 
@@ -174,7 +176,7 @@ impl Cast {
 
     /// Plays something from a position on. The reports about it have the same `number`. With the number of the last one, only other subtitles may have been chosen, which not every TV has to load anew for.
     pub fn load(&self, number: u64, source: Source, time: f64, playing: bool) {
-        self.send(Command::Load(number, source, time, playing));
+        self.send(Command::Load(number, Box::new(source), time, playing));
     }
 
     pub fn order(&self, order: Order) {
@@ -267,6 +269,18 @@ fn run(network: Network, device: &Device, commands: &mpsc::Receiver<Command>, re
     result.unwrap_or(None)
 }
 
+/// Lets a device try the first conversion in its large size, unless it has already refused one. All others are in Full HD.
+fn add_smaller(clips: &mut Vec<Clip>, [large, small]: &[String; 2], only: bool) {
+    let Some(first) = clips.iter().position(|clip| clip.url.contains(large)) else { return };
+    let kept = clips[first].clone();
+    for clip in &mut *clips {
+        clip.url = clip.url.replace(large, small);
+    }
+    if !only {
+        clips.insert(first, kept);
+    }
+}
+
 fn follow(
     receiver: &mut dyn Receiver,
     commands: &mpsc::Receiver<Command>,
@@ -274,6 +288,8 @@ fn follow(
 ) -> Result<Option<End>> {
     let mut loaded: Option<Loaded> = None;
     let mut reported = None;
+    // Whether the device has refused a large conversion. Until it says so can take most of a minute, so once is enough.
+    let mut needs_smaller = false;
     loop {
         // Only the last one of several sources or jumps counts.
         let mut waiting: Vec<Command> = Vec::new();
@@ -298,6 +314,7 @@ fn follow(
         for command in waiting {
             match command {
                 Command::Load(number, source, time, playing) => {
+                    let source = *source;
                     if let Some(loaded) = &mut loaded
                         && loaded.number == number
                         && source == (Source { shown: source.shown, ..loaded.source.clone() })
@@ -307,7 +324,10 @@ fn follow(
                         continue;
                     }
                     let base = format!("http://{}:{}", receiver.local(), source.port);
-                    let clips = receiver.clips(&source, &base);
+                    let mut clips = receiver.clips(&source, &base);
+                    if let Some(smaller) = &source.smaller {
+                        add_smaller(&mut clips, smaller, needs_smaller);
+                    }
                     let Some(clip) = clips.first() else {
                         return Ok(Some(End::Failed(CANNOT_PLAY.into())));
                     };
@@ -329,7 +349,8 @@ fn follow(
         let Some(loaded) = &mut loaded else { continue };
         if let Phase::Failed(reason) = &status.phase {
             log::warn!("the TV can't play {}: {reason}", loaded.clips[0].kind);
-            loaded.clips.remove(0);
+            let refused = loaded.clips.remove(0);
+            needs_smaller |= loaded.source.smaller.as_ref().is_some_and(|[large, _]| refused.url.contains(large));
             let Some(clip) = loaded.clips.first() else { return Ok(Some(End::Failed(CANNOT_PLAY.into()))) };
             receiver.load(&loaded.source, clip, &loaded.base, status.time, loaded.playing)?;
             continue;

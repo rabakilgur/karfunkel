@@ -416,14 +416,52 @@ fn tvs_get_large_files_as_they_are() {
     let share = Share::start_at(media.clone(), Offer::default(), SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
     let source = |quality| share.source("Film".into(), quality);
     assert!(source(None).file.is_some() && source(None).stream.unwrap().ends_with("/1080/"), "{:?}", source(None));
-    // Few TVs play a conversion above Full HD, even if the source resolution is chosen.
+    // A larger conversion takes a fast computer, so somebody has to choose it.
     let source_resolution = source(Some(SOURCE));
-    assert!(source_resolution.file.is_some() && source_resolution.stream.unwrap().ends_with("/1080/"));
+    assert!(source_resolution.file.is_some() && source_resolution.stream.unwrap().ends_with("/original/"));
+    assert!(source_resolution.smaller.is_some() && source(None).smaller.is_none());
     assert!(source(Some(1080)).file.is_none() && source(Some(1080)).stream.unwrap().ends_with("/1080/"));
     // Also if it is only a little larger, so that Full HD is not in the list.
     share.set_media(Media { width: 2048, height: 1080, ..media }, Offer::default());
     assert!(source(None).stream.unwrap().ends_with("/1080/"));
     assert!(source(Some(720)).stream.unwrap().ends_with("/720/"));
+}
+
+#[test]
+fn a_tv_that_refuses_a_large_conversion_gets_full_hd() {
+    let clip = Clip::new("large.mkv", MPEG4);
+    let media = Media {
+        path: clip.0.clone(),
+        duration: LENGTH,
+        container: "mkv".into(),
+        video_codec: Some("hevc".into()),
+        width: 3840,
+        height: 1744,
+        ..Media::default()
+    };
+    let share = Share::start_at(media, Offer::default(), SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let source = || share.source("Film".into(), Some(SOURCE));
+    for is_chromecast in [true, false] {
+        let new = || if is_chromecast { tv::chromecast() } else { tv::dlna("video/mpeg") };
+        let room = Room::new(new(), is_chromecast);
+        room.cast.load(1, source(), 10., true);
+        room.wait_for(1, Phase::Playing, 10.);
+        let url = |room: &Room| room.tv.screen().url.clone().unwrap();
+        assert!(url(&room).contains("/original/"), "{}", url(&room));
+        drop(room);
+
+        let tv = new();
+        tv.screen().refuses = "/original/".into();
+        let room = Room::new(tv, is_chromecast);
+        room.cast.load(1, source(), 10., true);
+        room.wait_for(1, Phase::Playing, 10.);
+        assert!(url(&room).contains("/1080/"), "{}", url(&room));
+        // It does not have to refuse the next one as well.
+        room.tv.screen().refuses = "nothing".into();
+        room.cast.load(2, source(), 20., true);
+        room.wait_for(2, Phase::Playing, 20.);
+        assert!(url(&room).contains("/1080/"), "{}", url(&room));
+    }
 }
 
 #[test]
@@ -519,4 +557,30 @@ fn only_what_tvs_need_is_open_to_websites() {
     share.set_pages(|_| None);
     assert!(head(&share, "GET", "/").starts_with("http/1.1 404"));
     assert!(head(&share, "HEAD", &file).starts_with("http/1.1 200"));
+}
+
+#[test]
+fn a_tv_by_hisense_gets_subtitles_in_a_large_picture() {
+    let clip = Clip::new("large subtitles.mkv", H264);
+    let share = clip.share("mkv", "h264", "aac");
+    let media = Media {
+        path: clip.0.clone(),
+        duration: LENGTH,
+        container: "mkv".into(),
+        width: 3840,
+        height: 1744,
+        ..Media::default()
+    };
+    let subtitle =
+        Subtitle { file: Some(clip.0.with_file_name("a.srt")), codec: "subrip".into(), ..Subtitle::default() };
+    share.set_media(media, Offer { subtitles: vec![subtitle], subtitle: Some(0), ..Offer::default() });
+    for (refuses, expected) in [("nothing", "/original+"), ("/original+", "/1080+")] {
+        let tv = tv::dlna("video/x-matroska video/mpeg");
+        (tv.screen().vidaa, tv.screen().refuses) = (true, refuses.into());
+        let room = Room::new(tv, false);
+        room.cast.load(1, share.source("Film".into(), Some(SOURCE)), 10., true);
+        room.wait_for(1, Phase::Playing, 10.);
+        let url = room.tv.screen().url.clone().unwrap();
+        assert!(url.contains(expected) && url.ends_with("/index.m3u8"), "{url}");
+    }
 }
