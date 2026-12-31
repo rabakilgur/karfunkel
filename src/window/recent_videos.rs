@@ -59,12 +59,13 @@ struct Card {
     video: Video,
     /// Whether the file is there. Unknown at first.
     there: Option<bool>,
-    picture: bool,
+    /// Whether its picture fills the card, once there is one.
+    picture: Option<bool>,
     focus: FocusHandle,
 }
 
 enum Found {
-    File { path: String, there: bool, picture: bool },
+    File { path: String, there: bool, picture: Option<bool> },
     Settled,
 }
 
@@ -104,7 +105,7 @@ impl RecentVideos {
         let videos = if self.idle && self.on { recent::list() } else { Vec::new() };
         self.videos = videos
             .into_iter()
-            .map(|video| Card { video, there: None, picture: false, focus: cx.focus_handle() })
+            .map(|video| Card { video, there: None, picture: None, focus: cx.focus_handle() })
             .collect();
         if self.videos.is_empty() {
             return;
@@ -241,11 +242,11 @@ impl RecentVideos {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(if *picture {
+                    .child(if let Some(fills) = *picture {
                         img(video.picture())
                             .size_full()
                             .rounded(px(6.))
-                            .object_fit(ObjectFit::Contain)
+                            .object_fit(if fills { ObjectFit::Cover } else { ObjectFit::Contain })
                             .into_any_element()
                     } else {
                         icon(icons::VIDEO, 24.).text_color(theme::muted().alpha(0.4)).into_any_element()
@@ -278,12 +279,12 @@ fn search(videos: impl Iterator<Item = Video>) -> async_channel::Receiver<Found>
             let mut without_picture = Vec::new();
             let mut shown = 0;
             for video in videos {
-                let (there, picture) = (fs::metadata(&video.path).is_ok(), video.picture().exists());
+                let (there, picture) = (fs::metadata(&video.path).is_ok(), fills(&video.picture()));
                 if sender.try_send(Found::File { path: video.path.clone(), there, picture }).is_err() {
                     return;
                 }
                 shown += usize::from(there);
-                if there && !picture && shown <= MOST {
+                if there && picture.is_none() && shown <= MOST {
                     without_picture.push(video);
                 }
             }
@@ -298,7 +299,8 @@ fn search(videos: impl Iterator<Item = Video>) -> async_channel::Receiver<Found>
                     let _ = fs::remove_file(video.picture());
                     continue;
                 }
-                if sender.try_send(Found::File { path: video.path, there: true, picture: true }).is_err() {
+                let picture = fills(&video.picture());
+                if sender.try_send(Found::File { path: video.path, there: true, picture }).is_err() {
                     return;
                 }
             }
@@ -309,6 +311,13 @@ fn search(videos: impl Iterator<Item = Video>) -> async_channel::Receiver<Found>
         let _ = sender.try_send(Found::Settled);
     });
     found
+}
+
+/// Whether a picture fills its card: if that hides no more than a third of it, as with 21:9 and 4:3. `None` if there is no picture.
+fn fills(picture: &Path) -> Option<bool> {
+    let (width, height) = image::image_dimensions(picture).ok()?;
+    let wider = width as f32 / height as f32 / (16. / 9.);
+    Some((1. / 1.5..=1.5).contains(&wider))
 }
 
 /// The number of columns and rows that fit, and the width of a card. Without rows there is no room at all.

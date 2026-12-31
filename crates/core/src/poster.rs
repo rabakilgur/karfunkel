@@ -6,9 +6,9 @@ use anyhow::{Result, ensure};
 
 use crate::{ffmpeg, share::live::tone_mapping};
 
-/// Large enough for a card on a screen with a scale factor of two.
-const WIDTH: u32 = 480;
-const HEIGHT: u32 = 270;
+/// Large enough to fill a card on a screen with a scale factor of two, also in 21:9 and 4:3.
+const WIDTH: u32 = 640;
+const HEIGHT: u32 = 360;
 
 /// Writes the picture near `time` seconds as a JPEG. `gamma` is mpv's name for the video's transfer function. Takes as long as the drive with the video needs.
 pub fn make(video: &Path, time: f64, gamma: &str, target: &Path) -> Result<()> {
@@ -68,7 +68,7 @@ mod tests {
             // The frame header: marker, length, precision, height, width.
             let header = jpeg.windows(2).position(|marker| marker == [0xff, 0xc0]).unwrap();
             let size = |at: usize| u16::from_be_bytes([jpeg[header + at], jpeg[header + at + 1]]);
-            assert_eq!((size(7), size(5)), (480, 270), "{name}");
+            assert_eq!((size(7), size(5)), (640, 360), "{name}");
             fs::remove_file(&picture).unwrap();
         }
         assert!(make(&folder.join("missing.mkv"), 0., "", &folder.join("none.jpg")).is_err());
