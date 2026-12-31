@@ -566,6 +566,8 @@ pub const TEXTS: &[(&str, &str)] = &[
     ("Adjusts the picture to each scene, on TVs that know Dolby Vision. Turn it off if the picture looks grey. Videos that have nothing but Dolby Vision keep it.", "Passt das Bild an jede Szene an, wenn der Fernseher Dolby Vision kennt. Ausschalten, wenn das Bild grau aussieht. Videos, die nur Dolby Vision haben, behalten es."),
     ("No HDR right now: with this quality, sound track or subtitles, the TV gets a converted video.", "Gerade kein HDR: Mit dieser Qualität, Tonspur oder diesen Untertiteln bekommt der Fernseher ein umgewandeltes Video."),
     ("The TV can't play the original file and gets a converted video without HDR.", "Der Fernseher kann die Originaldatei nicht abspielen und bekommt ein umgewandeltes Video ohne HDR."),
+    ("Back to the original video", "Zurück zum Originalvideo"),
+    ("The TV still gets the converted video from when it had subtitles, so that they can come and go without a break. This starts it again with the original, in full quality and HDR.", "Der Fernseher bekommt noch das umgewandelte Video von den Untertiteln, damit sie ohne Unterbrechung kommen und gehen können. Damit startet er neu mit dem Original, in voller Qualität und HDR."),
     ("The TV can only play at the normal speed", "Der Fernseher kann nur mit normaler Geschwindigkeit abspielen"),
     ("Stop", "Beenden"),
     ("Ends it on the TV. The video goes on in this window.", "Beendet die Wiedergabe auf dem Fernseher. Das Video läuft in diesem Fenster weiter."),

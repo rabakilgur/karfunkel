@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 pub use self::{
@@ -54,7 +54,7 @@ pub struct Source {
     pub duration: Option<f64>,
     /// Whether there is a picture rather than sound with a cover.
     pub is_video: bool,
-    /// The untouched file and its type, unless another quality or subtitles made of pictures are wanted.
+    /// The untouched file and its type, unless another quality is wanted.
     pub file: Option<(String, &'static str)>,
     /// Whether that file is in HDR. The converted version never is.
     pub is_hdr: bool,
@@ -64,11 +64,15 @@ pub struct Source {
     pub plays_in_browsers: bool,
     /// The folder of the converted version.
     pub stream: Option<String>,
+    /// The folder of another one, which has the chosen subtitles in the picture. Its address stays the same when others are chosen, or none.
+    pub following: Option<String>,
     /// If that is larger than every TV can play: what its address begins with, and what the same in Full HD begins with.
     pub smaller: Option<[String; 2]>,
     pub subtitles: Vec<Text>,
     /// The index of those to show.
     pub shown: Option<usize>,
+    /// A time in seconds from which on it is this one instead. Until then, a passage is played again with subtitles.
+    pub then: Option<(f64, Option<usize>)>,
 }
 
 impl Source {
@@ -78,6 +82,17 @@ impl Source {
         let (path, kind) = self.file.as_ref().filter(|_| on || !self.is_hdr || self.stream.is_none())?;
         let hidden = Hidden { hdr10_plus: !hdr10_plus, dolby_vision: !dolby_vision };
         Some((format!("{}{path}", hidden.prefix()), kind))
+    }
+
+    /// The folder of the version with the wanted subtitles in the picture, if this is the only way to see them. `shows_texts` is whether the device can show text itself.
+    fn burnt(&self, shows_texts: bool) -> Option<&String> {
+        let shown = self.shown.and_then(|index| self.subtitles.get(index))?;
+        shown.burnt.as_ref().filter(|_| shown.path.is_none() || !shows_texts)
+    }
+
+    /// Whether at most the subtitles to show are different.
+    pub fn is_same_but_subtitles(&self, other: &Self) -> bool {
+        *self == Self { shown: self.shown, then: self.then, ..other.clone() }
     }
 }
 
@@ -109,22 +124,33 @@ impl Device {
     /// Whether it can get this source in HDR, rather than a converted version because of the quality, the subtitles or the sound. `None` if there is nothing to choose.
     pub fn takes_hdr(&self, source: &Source) -> Option<bool> {
         match &self.address {
-            Address::Dlna(services) if source.is_hdr => Some(source.file.is_some() && services.burnt(source).is_none()),
+            Address::Dlna(services) if source.is_hdr => {
+                Some(source.file.is_some() && source.burnt(!services.is_vidaa).is_none())
+            }
             // Its player is a browser, which gets HDR converted.
             _ => None,
         }
     }
 }
 
-/// Subtitles that a TV can load.
+/// Subtitles that a TV can show.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Text {
-    /// Without its extension, `.vtt` or `.srt`.
-    pub path: String,
+    /// Where to load them, without the extension, `.vtt` or `.srt`. `None` if they are made of pictures.
+    pub path: Option<String>,
     pub title: String,
     pub language: Option<String>,
     /// The folder of a converted version that has them in the picture, for TVs that show none themselves.
     pub burnt: Option<String>,
+}
+
+/// Which version of a source a device gets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Version {
+    Original,
+    Converted,
+    /// The converted one, although it could have the original again. That would interrupt it.
+    StillConverted,
 }
 
 /// What a TV does.
@@ -174,8 +200,8 @@ pub enum Report {
     Connected(Status),
     /// About the source that was loaded with this number.
     Status(u64, Status),
-    /// Whether the device gets a converted version of that source. Can change when it refuses the file, or with other subtitles.
-    Converted(u64, bool),
+    /// What the device gets of that source. Can change when it refuses the file, or with other subtitles.
+    Version(u64, Version),
     /// The last report.
     Ended(End),
 }
@@ -196,6 +222,8 @@ enum Command {
     Order(Order),
 }
 
+/// How long the server may take to read subtitles, which can take minutes for a large file on a slow drive.
+const PREPARATION: Duration = Duration::from_secs(300);
 /// How long a new connection waits for the last one to end, which is longer than any device may take for an order.
 const LAST_GOODBYE: Duration = Duration::from_secs(35);
 
@@ -265,6 +293,8 @@ enum Form {
     File,
     /// HLS.
     Playlist,
+    /// HLS with the subtitles in the picture that are chosen at the moment. A device that loads it anew for each jump gets others that way.
+    Following,
     /// Converted without a known size. It starts at the wanted position, so another one needs another address.
     Endless,
 }
@@ -277,8 +307,8 @@ trait Receiver {
     fn clips(&self, source: &Source, base: &str) -> Vec<Clip>;
     fn load(&mut self, source: &Source, clip: &Clip, base: &str, time: f64, playing: bool) -> Result<()>;
     fn order(&mut self, order: Order) -> Result<()>;
-    /// Shows other subtitles of the same source. Returns `false` if it has to be loaded again for that.
-    fn show(&mut self, shown: Option<usize>) -> Result<bool>;
+    /// Shows other subtitles of the same source. Returns `false` if it cannot do that by itself.
+    fn show(&mut self, source: &Source) -> Result<bool>;
     /// Hears what is new, and takes about this long.
     fn listen(&mut self, time: Duration) -> Result<()>;
     fn status(&self) -> &Status;
@@ -293,6 +323,43 @@ struct Loaded {
     base: String,
     /// Whether it is to play, for the next version.
     playing: bool,
+    /// Whether the device has refused the file.
+    refused: bool,
+}
+
+impl Loaded {
+    fn version(&self, clips: &[Clip]) -> Version {
+        match (self.clips[0].form, clips.first().map(|clip| clip.form)) {
+            (Form::File, _) => Version::Original,
+            (_, Some(Form::File)) if !self.refused => Version::StillConverted,
+            _ => Version::Converted,
+        }
+    }
+}
+
+/// Other subtitles for what plays. The device goes on as before until the server has them.
+struct Change {
+    source: Source,
+    clips: Vec<Clip>,
+    /// Where to go on, if not where the device is by then.
+    time: Option<f64>,
+    preparing: JoinHandle<bool>,
+}
+
+/// Whether a device has begun with what it was told to load.
+fn is_on(status: &Status) -> bool {
+    matches!(status.phase, Phase::Playing | Phase::Paused | Phase::Buffering)
+}
+
+/// Has the server make the converted version at a time. Returns whether it can.
+fn prepare(network: Network, clip: &Clip, time: f64) -> JoinHandle<bool> {
+    let segment = format!("{}.ts", crate::share::segment_at(time).0);
+    let url = network::Url::parse(&clip.url.replace("index.m3u8", &segment));
+    thread::spawn(move || {
+        let ask = |url| network.request("GET", &url, "Range: bytes=0-0\r\n", "", PREPARATION);
+        let reply = url.context("no address").and_then(ask);
+        reply.inspect_err(|error| log::warn!("cast: {error:#}")).is_ok_and(|reply| reply.status == 206)
+    })
 }
 
 /// Returns why the connection has ended, unless the app wanted it.
@@ -311,7 +378,7 @@ fn run(network: Network, device: &Device, commands: &mpsc::Receiver<Command>, re
         }
     };
     report(Report::Connected(receiver.status().clone()));
-    let result = follow(&mut *receiver, commands, report);
+    let result = follow(network, &mut *receiver, commands, report);
     if let Err(error) = &result {
         log::warn!("cast: {error:#}");
         return Some(End::Gone);
@@ -334,11 +401,13 @@ fn add_smaller(clips: &mut Vec<Clip>, [large, small]: &[String; 2], only: bool) 
 }
 
 fn follow(
+    network: Network,
     receiver: &mut dyn Receiver,
     commands: &mpsc::Receiver<Command>,
     report: &dyn Fn(Report),
 ) -> Result<Option<End>> {
     let mut loaded: Option<Loaded> = None;
+    let mut change: Option<Change> = None;
     let mut reported = None;
     // Whether the device has refused a large conversion. Until it says so can take most of a minute, so once is enough.
     let mut needs_smaller = false;
@@ -367,28 +436,57 @@ fn follow(
             match command {
                 Command::Load(number, source, time, playing) => {
                     let source = *source;
-                    if let Some(loaded) = &mut loaded
-                        && loaded.number == number
-                        && source == (Source { shown: source.shown, ..loaded.source.clone() })
-                        && receiver.show(source.shown)?
-                    {
-                        loaded.source = source;
-                        continue;
-                    }
                     let base = format!("http://{}:{}", receiver.local(), source.port);
                     let mut clips = receiver.clips(&source, &base);
                     if let Some(smaller) = &source.smaller {
                         add_smaller(&mut clips, smaller, needs_smaller);
+                    }
+                    change = None;
+                    let same =
+                        |loaded: &&mut Loaded| loaded.number == number && source.is_same_but_subtitles(&loaded.source);
+                    if let Some(loaded) = loaded.as_mut().filter(same) {
+                        let now = receiver.status().time_at(Instant::now());
+                        // A new passage starts earlier.
+                        let back = (source.then.is_some() && loaded.source.then.is_none()).then_some(time);
+                        let fits = clips.contains(&loaded.clips[0]);
+                        let is_over =
+                            loaded.source.then.is_some_and(|(end, then)| then == source.shown && now > end - 2.);
+                        let follows = loaded.clips[0].form == Form::Following;
+                        // Nothing has come of the change that was on its way.
+                        if source == loaded.source && !follows {
+                            continue;
+                        }
+                        // The stream goes on with these by itself after a passage.
+                        if fits && (follows && source.then.is_none() && is_over || receiver.show(&source)?) {
+                            if let Some(time) = back {
+                                receiver.order(Order::Seek(time))?;
+                            }
+                            loaded.source = source;
+                            report(Report::Version(number, loaded.version(&clips)));
+                            continue;
+                        }
+                        if let Some(clip) = clips.first()
+                            && (fits && follows || clip.form == Form::Following && is_on(receiver.status()))
+                        {
+                            let clip = if fits { &loaded.clips[0] } else { clip };
+                            let preparing = prepare(network, clip, back.unwrap_or(now));
+                            change = Some(Change { source, clips, time: back, preparing });
+                            continue;
+                        }
                     }
                     let Some(clip) = clips.first() else {
                         return Ok(Some(End::Failed(CANNOT_PLAY.into())));
                     };
                     log::info!("cast: offers {clips:?}");
                     receiver.load(&source, clip, &base, time, playing)?;
-                    report(Report::Converted(number, clip.form != Form::File));
-                    loaded = Some(Loaded { number, source, clips, base, playing });
+                    let new = Loaded { number, source, clips, base, playing, refused: false };
+                    report(Report::Version(number, new.version(&new.clips)));
+                    loaded = Some(new);
                 }
                 Command::Order(order) => {
+                    if let (Some(change), Order::Seek(_)) = (&mut change, &order) {
+                        change.time = None;
+                    }
                     if let (Some(loaded), Order::Play | Order::Pause) = (&mut loaded, &order) {
                         loaded.playing = matches!(order, Order::Play);
                     }
@@ -397,16 +495,34 @@ fn follow(
             }
         }
 
+        if let Some(loaded) = &mut loaded
+            && is_on(receiver.status())
+            && let Some(Change { source, clips, time, preparing }) = change.take_if(|it| it.preparing.is_finished())
+        {
+            let is_ready = preparing.join().unwrap_or(false);
+            let time = time.unwrap_or_else(|| receiver.status().time_at(Instant::now()));
+            loaded.source = source;
+            if is_ready && loaded.clips[0].form == Form::Following && clips.contains(&loaded.clips[0]) {
+                // The device asks for everything from there on again, and gets the new subtitles.
+                receiver.order(Order::Seek(time))?;
+            } else {
+                loaded.clips = clips.clone();
+                receiver.load(&loaded.source, &clips[0], &loaded.base, time, loaded.playing)?;
+            }
+            report(Report::Version(loaded.number, loaded.version(&clips)));
+        }
+
         receiver.listen(Duration::from_millis(100))?;
         let status = receiver.status().clone();
         let Some(loaded) = &mut loaded else { continue };
         if let Phase::Failed(reason) = &status.phase {
             log::warn!("the TV can't play {}: {reason}", loaded.clips[0].kind);
             let refused = loaded.clips.remove(0);
+            loaded.refused |= refused.form == Form::File;
             needs_smaller |= loaded.source.smaller.as_ref().is_some_and(|[large, _]| refused.url.contains(large));
             let Some(clip) = loaded.clips.first() else { return Ok(Some(End::Failed(CANNOT_PLAY.into()))) };
             receiver.load(&loaded.source, clip, &loaded.base, status.time, loaded.playing)?;
-            report(Report::Converted(loaded.number, clip.form != Form::File));
+            report(Report::Version(loaded.number, loaded.version(&loaded.clips)));
             continue;
         }
         if status.phase == Phase::Stopped {

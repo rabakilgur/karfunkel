@@ -14,10 +14,13 @@ use gpui::{
     px,
 };
 use karfunkel_core::{
-    cast::{Action, Cast, Device, End, Follower, Hdr, Here, Network, Order, Phase, Report, Search, Source, Status},
+    cast::{
+        Action, Cast, Device, End, Follower, Hdr, Here, Network, Order, Phase, Report, Search, Source, Status, Version,
+    },
     mpv::Node,
     share::Media,
 };
+use serde_json::json;
 
 use self::remote::{Board, Wish};
 use super::{
@@ -75,8 +78,8 @@ struct Session {
     source: Option<(Source, Option<String>)>,
     /// Counts the sources, as reports about earlier ones mean nothing any more.
     number: u64,
-    /// Whether the TV gets a converted version of it.
-    converted: bool,
+    /// What the TV gets of it.
+    version: Version,
     follower: Follower,
     has_played: bool,
     before: Before,
@@ -104,6 +107,12 @@ struct Before {
 impl Session {
     fn waits(&self) -> bool {
         self.tv.as_ref().is_none_or(|tv| matches!(tv.phase, Phase::Loading | Phase::Buffering))
+    }
+
+    /// For a video that the TV may get in HDR: that, and whether it can right now.
+    fn hdr(&self) -> Option<(&Source, bool)> {
+        let (source, _) = self.source.as_ref()?;
+        Some((source, self.device.takes_hdr(source)?))
     }
 }
 
@@ -209,7 +218,7 @@ impl Casting {
             tv: None,
             source: None,
             number: 0,
-            converted: false,
+            version: Version::Original,
             follower: Follower::new(paused),
             has_played: false,
             before,
@@ -259,11 +268,11 @@ impl Casting {
                     cx.notify();
                 }
             }
-            Report::Converted(number, converted) if number == session.number => {
-                session.converted = converted;
+            Report::Version(number, version) if number == session.number => {
+                session.version = version;
                 cx.notify();
             }
-            Report::Status(..) | Report::Converted(..) => {}
+            Report::Status(..) | Report::Version(..) => {}
             Report::Ended(end) => {
                 let name = &session.name;
                 let text = match end {
@@ -412,17 +421,24 @@ impl Casting {
             if source == *last {
                 return;
             }
-            only_subtitles = tv.phase != Phase::Finished && source == Source { shown: source.shown, ..last.clone() };
+            only_subtitles = tv.phase != Phase::Finished && source.is_same_but_subtitles(last);
         }
         let board = Arc::downgrade(&session.board);
         share.set_pages(move |request| remote::answer(&*board.upgrade()?, request));
         if !only_subtitles {
             session.number += 1;
-            session.converted = false;
+            session.version = Version::Original;
             session.follower = Follower::new(state.paused);
             tv.phase = Phase::Loading;
         }
-        session.cast.load(session.number, source.clone(), self.player.time(), !state.paused);
+        let time = self.player.time();
+        if only_subtitles
+            && source.then.is_some()
+            && session.source.as_ref().is_some_and(|(last, _)| last.then.is_none())
+        {
+            session.follower.starts_passage(time, Instant::now());
+        }
+        session.cast.load(session.number, source.clone(), time, !state.paused);
         session.source = Some((source, state.path.clone()));
         if !only_subtitles {
             self.player.hold(true, cx);
@@ -459,8 +475,12 @@ impl Casting {
                 volume: state.volume.min(100.),
                 muted: state.muted,
             };
+            let is_new_passage = matches!(&session.source, Some((source, _)) if source.then.is_none())
+                && sharing(cx).read(cx).has_passage(cx);
             for action in session.follower.step(here, tv, Instant::now()) {
                 match action {
+                    // `load` takes the TV to a passage, together with its subtitles.
+                    Action::Tv(Order::Seek(_)) if is_new_passage => {}
                     Action::Tv(order) => session.cast.order(order),
                     Action::Here(Order::Play) => self.player.set_paused(false, cx),
                     Action::Here(Order::Pause) => self.player.set_paused(true, cx),
@@ -491,14 +511,38 @@ impl Casting {
             let qualities = media.qualities(true).into_iter();
             qualities.map(|quality| (quality, media.size(quality))).collect::<Vec<_>>()
         };
-        session.board.set_state(remote::describe(
+        let mut described = remote::describe(
             state,
             self.player.time(),
             &session.name,
             session.waits(),
             &media.as_ref().map(sizes).unwrap_or_default(),
             media.as_ref().and_then(|media| media.quality(wanted, true)),
-        ));
+        );
+        described["original"] = (session.version == Version::StillConverted).into();
+        if let Some((source, possible)) = session.hdr() {
+            let refused = possible && session.version == Version::Converted;
+            described["hdr"] = json!({ "possible": possible, "refused": refused, "chosen": source.hdr });
+        }
+        session.board.set_state(described);
+    }
+
+    /// Has the TV start anew with what it can have now, for when it still gets the converted version for no reason but to go on without a break.
+    fn load_original(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = &mut self.session {
+            session.source = None;
+        }
+        self.load(cx);
+    }
+
+    /// Remembers what this TV is to get of videos in HDR.
+    fn choose_hdr(&mut self, hdr: Hdr, cx: &mut Context<Self>) {
+        let Some(session) = &self.session else { return };
+        let tv = session.device.name.clone();
+        settings::update(cx, |settings| {
+            settings.tv_hdr.insert(tv, hdr);
+        });
+        self.load(cx);
     }
 
     /// Does what somebody wants who has the page on a phone.
@@ -526,7 +570,10 @@ impl Casting {
                 player.set("sid", track.map_or(Node::from("no"), Node::from));
                 player.set("sub-visibility", true);
             }
+            Wish::Replay => player.replay(cx),
             Wish::Quality(quality) => share::choose_quality(quality, cx),
+            Wish::Hdr(hdr) => self.choose_hdr(hdr, cx),
+            Wish::Original => self.load_original(cx),
             Wish::Stop => self.end(false, cx),
         }
     }
@@ -620,23 +667,37 @@ fn page(finder: &Entity<Finder>, menu: &Menu, cx: &mut Context<Menu>) -> Page {
         ))
         .rows(media.and_then(|media| share::quality_row(&media, cx)))
         .rows(hdr_rows(cx))
+        .rows(original_row(cx))
+}
+
+/// The way back to the untouched file after subtitles.
+fn original_row(cx: &App) -> Option<AnyElement> {
+    let session = casting(cx).read(cx).session.as_ref()?;
+    (session.version == Version::StillConverted).then(|| {
+        let row = value_row(
+            icons::REPLAY,
+            tr("Back to the original video"),
+            tr(
+                "The TV still gets the converted video from when it had subtitles, so that they can come and go without a break. This starts it again with the original, in full quality and HDR.",
+            ),
+            "",
+            |_, _, cx| casting(cx).clone().update(cx, |casting, cx| casting.load_original(cx)),
+        );
+        row.into_any_element()
+    })
 }
 
 /// What the TV gets of a video in HDR.
 fn hdr_rows(cx: &App) -> Vec<AnyElement> {
     let Some(session) = &casting(cx).read(cx).session else { return Vec::new() };
-    let Some((source, _)) = &session.source else { return Vec::new() };
-    let Some(possible) = session.device.takes_hdr(source) else { return Vec::new() };
+    let Some((source, possible)) = session.hdr() else { return Vec::new() };
     let row = |glyph, label, tip, enabled: bool, part: fn(&mut Hdr) -> &mut bool| {
-        let (tv, mut changed) = (session.device.name.clone(), source.hdr);
+        let mut changed = source.hdr;
         let on = *part(&mut changed);
         *part(&mut changed) = !on;
         let change = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
             if enabled {
-                settings::update(cx, |settings| {
-                    settings.tv_hdr.insert(tv.clone(), changed);
-                });
-                casting(cx).clone().update(cx, |casting, cx| casting.load(cx));
+                casting(cx).clone().update(cx, |casting, cx| casting.choose_hdr(changed, cx));
             }
         };
         let row = toggle_row(glyph, label, tip, on, change, cx);
@@ -673,7 +734,7 @@ fn hdr_rows(cx: &App) -> Vec<AnyElement> {
             |hdr| &mut hdr.dolby_vision,
         ),
     ];
-    let note = match (possible, source.hdr.on && session.converted) {
+    let note = match (possible, source.hdr.on && session.version == Version::Converted) {
         (false, _) => {
             Some(tr("No HDR right now: with this quality, sound track or subtitles, the TV gets a converted video."))
         }

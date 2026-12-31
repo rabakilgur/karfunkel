@@ -1,6 +1,6 @@
 //! Two TVs on this computer to try casting with: `cargo run -p karfunkel-core --example tv`, then start a debug build of Karfunkel with the environment variable `KARFUNKEL_SHARE_LOCAL` set.
 //!
-//! They show nothing, but print what they are told. Lines typed here are the TV's own remote: `pause`, `play`, `stop`, `volume 30`, `status` and `unplug`, for the Chromecast, or for the other one with `dlna` in front.
+//! They show nothing, but print what they are told. Lines typed here are the TV's own remote: `pause`, `play`, `stop`, `volume 30`, `status` and `unplug`, for the Chromecast, or for the other one with `dlna` in front. With `-- hisense`, there is only that one, and it acts like a TV by Hisense.
 
 #[path = "../tests/tv/mod.rs"]
 mod tv;
@@ -10,7 +10,11 @@ fn main() {
     unsafe { std::env::set_var("TV_PRINT", "1") };
     let (living, bedroom) = (tv::chromecast(), tv::dlna("video/mp4 video/mpeg audio/mpeg"));
     // One address is one TV, but these two share theirs.
-    let only = std::env::args().nth(1);
+    let mut only = std::env::args().nth(1);
+    if only.as_deref() == Some("hisense") {
+        bedroom.screen().vidaa = true;
+        only = Some("dlna".into());
+    }
     let shows = |name| only.as_deref().is_none_or(|only| only == name);
     tv::announce(
         shows("chromecast").then_some(&living),

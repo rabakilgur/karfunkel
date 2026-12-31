@@ -91,9 +91,10 @@ pub fn media(state: &State) -> Option<Media> {
     })
 }
 
-/// What viewers of the current file can choose from.
-fn offer(state: &State, quality: Option<u32>) -> Offer {
+/// What viewers of the current file can choose from. `passage` is what the player says.
+fn offer(state: &State, quality: Option<u32>, passage: Option<(i64, f64, Option<i64>)>) -> Offer {
     let mut offer = Offer { quality, ..Offer::default() };
+    let mut ids = Vec::new();
     for track in state.tracks.iter().filter(|track| track.kind == TrackKind::Subtitles) {
         let file = track.file.as_ref().map(PathBuf::from).filter(|file| file.is_absolute());
         let (Some(codec), Some(stream)) = (&track.codec, track.stream) else { continue };
@@ -103,6 +104,7 @@ fn offer(state: &State, quality: Option<u32>) -> Offer {
         if track.selected && offer.subtitle.is_none() {
             offer.subtitle = Some(offer.subtitles.len());
         }
+        ids.push(track.id);
         offer.subtitles.push(Subtitle {
             file: file.filter(|_| track.external),
             stream,
@@ -111,6 +113,10 @@ fn offer(state: &State, quality: Option<u32>) -> Offer {
             language: track.language.clone(),
         });
     }
+    let position = |wanted: i64| ids.iter().position(|id| *id == wanted);
+    // The player may not have changed to the subtitles of the passage yet.
+    let passage = passage.filter(|(track, ..)| offer.subtitle.is_some() && offer.subtitle == position(*track));
+    offer.then = passage.map(|(_, until, shown)| (until, shown.and_then(position)));
     offer
 }
 
@@ -194,6 +200,11 @@ impl Sharing {
         }
     }
 
+    /// Whether a passage is played again with subtitles.
+    pub fn has_passage(&self, cx: &App) -> bool {
+        offer(self.player.state(cx), None, self.player.passage()).then.is_some()
+    }
+
     /// The server's addresses, the most likely one first.
     pub fn urls(&self) -> &[String] {
         if let Status::On { urls, .. } = &self.status { urls } else { &[] }
@@ -232,7 +243,7 @@ impl Sharing {
         self.port = port;
         self.media = Some(media.clone());
         self.interrupts = false;
-        self.offer = offer(self.player.state(cx), settings::get(cx).share_quality);
+        self.offer = offer(self.player.state(cx), settings::get(cx).share_quality, self.player.passage());
         let offer = self.offer.clone();
         let for_tv = self.for_tv && !self.open;
         self.status = Status::Starting;
@@ -321,7 +332,7 @@ impl Sharing {
         {
             (now.pixel_format, now.transfer) = (before.pixel_format.clone(), before.transfer.clone());
         }
-        let offer = offer(state, settings::get(cx).share_quality);
+        let offer = offer(state, settings::get(cx).share_quality, self.player.passage());
         let same_offer = self.offer == offer;
         self.offer = offer;
         let unchanged = match (&self.media, &media) {
@@ -674,10 +685,15 @@ mod tests {
             track(4, "hdmv_pgs_subtitle", None),
         ];
         state.apply("track-list", Node::Array(tracks));
-        let offer = offer(&state, Some(720));
+        let make = |passage| super::offer(&state, Some(720), passage);
+        let offer = make(None);
         let found: Vec<_> = offer.subtitles.iter().map(|subtitle| (subtitle.stream, subtitle.file.clone())).collect();
         assert_eq!(found, [(2, None), (4, Some(r"C:\a.ass".into())), (5, None)]);
-        assert_eq!((offer.subtitle, offer.quality), (Some(1), Some(720)));
+        assert_eq!((offer.subtitle, offer.quality, offer.then), (Some(1), Some(720), None));
+        // A passage counts once its subtitles are on.
+        assert_eq!(make(Some((3, 20., Some(1)))).then, Some((20., Some(0))));
+        assert_eq!(make(Some((3, 20., None))).then, Some((20., None)));
+        assert_eq!(make(Some((1, 20., None))).then, None);
     }
 
     #[test]

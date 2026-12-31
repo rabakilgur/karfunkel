@@ -345,14 +345,16 @@ fn answer_viewer(shared: &Shared, stream: &TcpStream, request: &Request) -> io::
         };
     }
     if let Some((variant, name)) = path.strip_prefix(&shared.live_url()).and_then(|path| path.split_once('/'))
-        && let Some(variant) = shared.variant(variant)
+        // The number in the name of a segment.
+        && let index = name.strip_suffix(".ts").and_then(|index| index.parse().ok())
+        && let Some(variant) = shared.variant(variant, index.unwrap_or(0))
     {
         if name == "index.m3u8"
             && let Some(playlist) = shared.live.playlist()
         {
             return text("application/vnd.apple.mpegurl", FOR_ALL, &playlist);
         }
-        if let Some(index) = name.strip_suffix(".ts").and_then(|index| index.parse().ok())
+        if let Some(index) = index
             && let Some(file) = shared.live.segment(&variant, index, || has_left(stream))
         {
             return send_file(stream, request, "video/mp2t", "", file).map(|()| true);

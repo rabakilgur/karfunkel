@@ -15,7 +15,7 @@ use std::{
 };
 
 use karfunkel_core::{
-    cast::{Cast, Device, End, Hdr, Network, Order, Phase, Report, Search, Source, Status},
+    cast::{Cast, Device, End, Hdr, Network, Order, Phase, Report, Search, Source, Status, Version},
     ffmpeg,
     share::{Media, Offer, SOURCE, Share, Subtitle},
 };
@@ -40,6 +40,16 @@ impl Clip {
         Self(folder.join(name))
     }
 
+    fn subtitles(&self) -> Vec<Subtitle> {
+        let text = |language: &str| Subtitle {
+            file: Some(self.0.with_file_name("a.srt")),
+            codec: "subrip".into(),
+            language: Some(language.into()),
+            ..Subtitle::default()
+        };
+        vec![text("de"), text("en")]
+    }
+
     fn share(&self, container: &str, video: &str, audio: &str) -> Share {
         let media = Media {
             path: self.0.clone(),
@@ -53,14 +63,7 @@ impl Clip {
             height: 180,
             ..Media::default()
         };
-        let text = |language: &str, stream| Subtitle {
-            file: Some(self.0.with_file_name("a.srt")),
-            stream,
-            codec: "subrip".into(),
-            language: Some(language.into()),
-            ..Subtitle::default()
-        };
-        let offer = Offer { subtitles: vec![text("de", 0), text("en", 0)], subtitle: Some(1), ..Offer::default() };
+        let offer = Offer { subtitles: self.subtitles(), subtitle: Some(1), ..Offer::default() };
         Share::start_at(media, offer, SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap()
     }
 }
@@ -79,8 +82,8 @@ struct Room {
     device: Device,
     cast: Cast,
     reports: Receiver<Report>,
-    /// Which sources the TV got, by their numbers, and whether in a converted version.
-    converted: Arc<Mutex<Vec<(u64, bool)>>>,
+    /// Which sources the TV got, by their numbers, and which version of them.
+    versions: Arc<Mutex<Vec<(u64, Version)>>>,
     tv: Tv,
 }
 
@@ -100,17 +103,17 @@ impl Room {
         assert_eq!(devices[0].is_chromecast(), is_chromecast);
         assert_eq!(devices[0].name, if is_chromecast { "Living room" } else { "Bedroom & TV" });
         let (sender, reports) = mpsc::channel();
-        let converted = Arc::<Mutex<Vec<(u64, bool)>>>::default();
-        let numbers = converted.clone();
+        let versions = Arc::<Mutex<Vec<(u64, Version)>>>::default();
+        let numbers = versions.clone();
         let report = move |report| match report {
-            Report::Converted(number, converted) => numbers.lock().unwrap().push((number, converted)),
+            Report::Version(number, version) => numbers.lock().unwrap().push((number, version)),
             report => drop(sender.send(report)),
         };
         let cast = Cast::start(network, devices[0].clone(), None, report).unwrap();
         let first = reports.recv_timeout(Duration::from_secs(10)).unwrap();
         let Report::Connected(status) = first else { panic!("{first:?}") };
         assert_eq!((status.volume, status.muted), (Some(40.), Some(false)));
-        Self { device: devices[0].clone(), cast, reports, converted, tv }
+        Self { device: devices[0].clone(), cast, reports, versions, tv }
     }
 
     /// Waits for a report that is as wanted.
@@ -275,6 +278,7 @@ fn a_tv_by_hisense_jumps_and_shows_subtitles() {
     let room = Room::new(tv, false);
     let mut source = share.source("Film".into(), None);
     source.hdr = room.device.hdr();
+    let subtitles = clip.subtitles();
     // It only shows subtitles that are in the picture.
     room.cast.load(1, source.clone(), 20., true);
     plays_and_obeys(&room, 20.);
@@ -298,17 +302,45 @@ fn a_tv_by_hisense_jumps_and_shows_subtitles() {
     assert_eq!(last.unwrap().phase, Phase::Playing);
     let screen = room.tv.screen().clone();
     assert!(screen.url.as_ref().unwrap().contains("/only-hdr10/video/") && screen.time() > 44., "{screen:#?}");
-    // Other subtitles get no new number from the app, which is told all the same what the TV gets.
-    for (shown, folder) in [(Some(1), "/live/"), (None, "/video/")] {
-        room.cast.load(2, Source { shown, ..source.clone() }, 45., true);
-        room.tv.wait(folder, |screen| screen.url.as_ref().unwrap().contains(folder));
-    }
-    let gets_file = |converted: &[(u64, bool)]| converted == [(1, true), (2, false), (2, true), (2, false)];
-    let end = Instant::now() + Duration::from_secs(5);
-    while !gets_file(&room.converted.lock().unwrap()) {
-        assert!(Instant::now() < end, "{:?}", room.converted.lock().unwrap());
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    // Other subtitles get no new number from the app. The first ones need the converted version, and from then on it stays that one.
+    let loads = room.tv.screen().has("SetAVTransportURI");
+    let show = |subtitle: Option<usize>, then, time| {
+        let offer = Offer { subtitles: subtitles.clone(), subtitle, then, ..Offer::default() };
+        share.set_offer(offer);
+        room.cast.load(2, Source { hdr: source.hdr, ..share.source("Film".into(), None) }, time, true);
+    };
+    let (converted, still) = (Version::Converted, Version::StillConverted);
+    let versions = |wanted: &[Version]| {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let known = || room.versions.lock().unwrap().iter().map(|(_, version)| *version).collect::<Vec<_>>();
+        while !known().ends_with(wanted) {
+            assert!(Instant::now() < deadline, "{wanted:?}, {:?}", known());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    show(Some(1), None, 45.);
+    room.tv.wait("subtitles", |screen| screen.url.as_ref().unwrap().contains("/live/"));
+    // Others while it loads do not start that over.
+    show(Some(0), None, 45.);
+    versions(&[Version::Original, converted, converted]);
+    room.wait_for(2, Phase::Playing, 48.);
+    let jumps = room.tv.screen().has("Seek");
+    show(None, None, 45.);
+    room.tv.wait("no subtitles", |screen| screen.has("Seek") > jumps);
+    // A passage with subtitles starts where the app says, and the end of it changes nothing for the TV.
+    let end = 13.;
+    show(Some(1), Some((end, None)), 5.);
+    room.wait_for(2, Phase::Playing, 5.);
+    room.tv.wait("the end of the passage", |screen| (end..end + 5.).contains(&screen.time()));
+    let jumps = room.tv.screen().has("Seek");
+    show(None, None, end);
+    versions(&[still, converted, still]);
+    let screen = room.tv.screen().clone();
+    assert_eq!((screen.has("SetAVTransportURI"), screen.has("Seek")), (loads + 1, jumps), "{screen:#?}");
+    // Only a new number brings the file back.
+    room.cast.load(3, Source { hdr: source.hdr, ..share.source("Film".into(), None) }, 15., true);
+    room.wait_for(3, Phase::Playing, 15.);
+    assert!(room.tv.screen().url.as_ref().unwrap().contains("/video/"));
 }
 
 #[test]
@@ -364,13 +396,16 @@ fn a_tv_gets_the_hdr_that_is_chosen() {
     source.hdr.on = false;
     let url = address(3, &source);
     assert!(url.contains("/live/") && url.contains("/1080/"), "{url}");
-    let converted: Vec<_> = room.converted.lock().unwrap().clone();
-    assert_eq!(converted, [(1, false), (2, false), (3, true)]);
+    let (original, converted) = (Version::Original, Version::Converted);
+    assert_eq!(*room.versions.lock().unwrap(), [(1, original), (2, original), (3, converted)]);
     // The app says so if there is no HDR because the TV does not accept the file.
     room.tv.screen().refuses = "matroska".into();
     source.hdr.on = true;
     let url = address(4, &source);
-    assert!(url.contains("/live/") && room.converted.lock().unwrap().ends_with(&[(4, false), (4, true)]), "{url}");
+    assert!(
+        url.contains("/live/") && room.versions.lock().unwrap().ends_with(&[(4, original), (4, converted)]),
+        "{url}"
+    );
 }
 
 #[test]
@@ -390,6 +425,7 @@ fn a_tv_by_hisense_is_not_believed_before_it_has_begun() {
     let source = share.source("Film".into(), None);
     let mut unreadable = source.clone();
     unreadable.subtitles[source.shown.unwrap()].burnt = Some("/live/1/1080+9/".into());
+    unreadable.following = Some("/live/1/1080+9/".into());
     let plain = Source { shown: None, ..source.clone() };
     std::thread::scope(|scope| {
         // The first segment can take long, as all subtitles have to be read before.
@@ -624,7 +660,8 @@ fn only_what_tvs_need_is_open_to_websites() {
     share.set_pages(|request| panic!("{} {}", request.method, request.path));
     let source = share.source("Film".into(), None);
     let (file, stream) = (source.file.unwrap().0, source.stream.unwrap());
-    for path in [&*file, &format!("{stream}index.m3u8"), &format!("{}.vtt", source.subtitles[0].path)] {
+    for path in [&*file, &format!("{stream}index.m3u8"), &format!("{}.vtt", source.subtitles[0].path.as_ref().unwrap())]
+    {
         let answer = head(&share, "OPTIONS", path);
         assert!(answer.starts_with("http/1.1 200") && answer.contains("access-control-allow-headers"), "{answer}");
     }

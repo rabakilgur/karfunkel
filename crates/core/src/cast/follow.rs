@@ -15,6 +15,8 @@ const NEAR: f64 = 4.;
 /// How long a TV may take for something before what it says counts again.
 const TV_PATIENCE: Duration = Duration::from_secs(4);
 const JUMP_PATIENCE: Duration = Duration::from_secs(10);
+/// How long it may take until a TV jumps to a passage, as the server has to read the subtitles first.
+const PASSAGE_PATIENCE: Duration = Duration::from_secs(60);
 /// The same for the player here.
 const HERE_PATIENCE: Duration = Duration::from_secs(2);
 /// The player waits this long before the end for the TV to finish, as going on to the next file would cut it off.
@@ -90,6 +92,11 @@ impl Follower {
             waits: None,
             finished: false,
         }
+    }
+
+    /// The player here has jumped to a passage, and the TV gets there together with its subtitles, without another order.
+    pub fn starts_passage(&mut self, time: f64, now: Instant) {
+        (self.last, self.jumped, self.tv_jumps) = (None, false, Some((time, now + PASSAGE_PATIENCE)));
     }
 
     /// Compares both. To be called a few times a second.
@@ -401,6 +408,20 @@ mod tests {
             room.run(10.);
             assert!(matches!(room.orders()[..], [Action::Tv(Order::Seek(_))]), "{paused} {by}");
         }
+    }
+
+    #[test]
+    fn a_passage_needs_no_order() {
+        let mut room = Room::new();
+        let target = room.here.time - 8.;
+        room.here_does(Order::Seek(target));
+        room.follower.starts_passage(target, room.now);
+        // The server may have to read the subtitles first.
+        room.run(30.);
+        assert!(room.held && room.orders().is_empty());
+        room.tv_does(Order::Seek(target));
+        room.run(5.);
+        assert!(!room.held && room.orders().is_empty() && room.apart() < APART);
     }
 
     #[test]

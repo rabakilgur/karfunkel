@@ -50,6 +50,9 @@ const EASY: u32 = 1080;
 /// Tells DLNA devices that a file is streamed, and that the connection may stand still while it is paused.
 pub const DLNA_FLAGS: &str = "DLNA.ORG_FLAGS=01700000000000000000000000000000";
 
+/// Stands in addresses for the subtitles of the offer, whichever those are at the moment.
+const CHOSEN: &str = "chosen";
+
 const DIRECTORY_PREFIX: &str = "karfunkel-share-";
 
 /// Whether sharing and casting have to stay on this computer. Debug builds do when they are started with `KARFUNKEL_SHARE_LOCAL`, which also never makes the Windows firewall ask.
@@ -87,6 +90,8 @@ pub struct Offer {
     pub subtitles: Vec<Subtitle>,
     /// The index of those that are on at first.
     pub subtitle: Option<usize>,
+    /// A time in seconds from which on it is this one instead.
+    pub then: Option<(f64, Option<usize>)>,
 }
 
 /// A running server. Dropping it stops it, ends every ffmpeg process and deletes the temporary files.
@@ -187,8 +192,6 @@ impl Share {
     pub fn source(&self, title: String, quality: Option<u32>) -> Source {
         let shared = self.server.current();
         let (media, offer) = (&shared.media, shared.offer().clone());
-        let shown = offer.subtitle.and_then(|index| offer.subtitles.get(index));
-        let burnt = shown.filter(|subtitle| subtitle.is_picture() && media.width > 0);
         // Unlike browsers, a TV may play a large file as it is, and decides that itself.
         let untouched = media.quality(quality, true).is_none();
         // Not every TV plays a conversion above Full HD, and only a fast computer makes one in time. So it has to be chosen, and there is always a smaller one. That includes a video that is so little larger that the list leaves Full HD out.
@@ -197,7 +200,12 @@ impl Share {
         let smaller = smaller.or(is_large.then_some(EASY));
         let converted = if quality.is_some_and(|quality| quality > EASY) { None } else { smaller };
         let address = |quality| format!("{}{}", shared.live_url(), quality_name(quality));
-        let texts: Vec<_> = offer.subtitles.iter().filter(|subtitle| subtitle.is_text()).collect();
+        let known = |subtitle: &&Subtitle| subtitle.is_text() || subtitle.is_picture() && media.width > 0;
+        let subtitles: Vec<_> = offer.subtitles.iter().filter(known).collect();
+        let position = |index: Option<usize>| {
+            let wanted = offer.subtitles.get(index?)?;
+            subtitles.iter().position(|subtitle| *subtitle == wanted)
+        };
         // TVs play the first sound track, as browsers do. Another one has to come first for that.
         let has_sound = shared.sound.is_some() || media.audio_stream.is_none_or(|index| index <= 1);
         let folder = |burnt| {
@@ -209,24 +217,25 @@ impl Share {
             title,
             duration: Some(media.duration).filter(|duration| *duration > 0.0),
             is_video: media.width > 0,
-            file: (untouched && burnt.is_none() && has_sound)
-                .then(|| (shared.file_url(shared.sound.is_some()), media.content_type())),
+            file: (untouched && has_sound).then(|| (shared.file_url(shared.sound.is_some()), media.content_type())),
             is_hdr: media.is_hdr(),
             hdr: Hdr::default(),
             plays_in_browsers: media.plays_in_browsers(),
-            stream: folder(burnt),
+            stream: folder(None),
+            following: folder(None).map(|folder| format!("{}+{CHOSEN}/", folder.trim_end_matches('/'))),
             smaller: (converted != smaller).then(|| [address(converted), address(smaller)]),
-            subtitles: texts
+            subtitles: subtitles
                 .iter()
                 .enumerate()
                 .map(|(index, subtitle)| Text {
-                    path: format!("{}{}", shared.texts_url(), subtitle.id()),
+                    path: subtitle.is_text().then(|| format!("{}{}", shared.texts_url(), subtitle.id())),
                     title: subtitle.title.clone().or(subtitle.language.clone()).unwrap_or(format!("{}", index + 1)),
                     language: subtitle.language.clone(),
                     burnt: folder(Some(subtitle)).filter(|_| media.width > 0),
                 })
                 .collect(),
-            shown: shown.and_then(|shown| texts.iter().position(|text| *text == shown)),
+            shown: position(offer.subtitle),
+            then: offer.then.map(|(time, index)| (time, position(index))),
         }
     }
 
@@ -284,12 +293,20 @@ impl Shared {
         self.offer().subtitles.iter().find(|subtitle| subtitle.id() == id).cloned()
     }
 
-    /// The stream that `quality_name` and maybe `+` with the subtitles' name stand for.
-    fn variant(&self, name: &str) -> Option<Variant> {
+    /// The stream that `quality_name` and maybe `+` with the subtitles' name stand for, at one of its segments.
+    fn variant(&self, name: &str, segment: u32) -> Option<Variant> {
         let (quality, burnt) = name.split_once('+').map_or((name, None), |(quality, id)| (quality, Some(id)));
         let quality = [None].into_iter().chain(QUALITIES.map(Some)).find(|known| quality_name(*known) == quality)?;
         let burnt = match burnt {
             None => None,
+            Some(CHOSEN) => {
+                let offer = self.offer();
+                let then = offer.then.filter(|(time, _)| live::start_of(segment) >= *time);
+                let shown = then.map_or(offer.subtitle, |(_, index)| index);
+                let known = |subtitle: &&Subtitle| subtitle.is_picture() || subtitle.is_text();
+                let shown = shown.and_then(|index| offer.subtitles.get(index)).filter(known);
+                shown.filter(|_| self.media.width > 0).cloned()
+            }
             Some(id) => Some(
                 self.subtitle(id).filter(|known| (known.is_picture() || known.is_text()) && self.media.width > 0)?,
             ),

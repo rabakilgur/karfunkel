@@ -756,6 +756,15 @@ fn text_subtitles_can_be_burnt_in() {
     let counts: Vec<_> = counts.collect();
     assert!(counts[0].0 > 500 && counts[0].1 == 0, "{counts:?}");
     assert!(counts.iter().all(|count| *count == counts[0]), "the same text looks the same: {counts:?}");
+
+    // One address always has those that are chosen, and can change them on the way.
+    let following = share.source("Film".into(), None).following.unwrap();
+    assert_eq!(bright(&following, 5), (0, 0));
+    let offer = |then| Offer { subtitles: vec![external(&srt)], subtitle: Some(0), then, ..Offer::default() };
+    share.set_offer(offer(None));
+    assert_eq!((bright(&following, 5), bright(&following, 6)), (counts[0], counts[0]));
+    share.set_offer(offer(Some((11., None))));
+    assert_eq!((bright(&following, 5), bright(&following, 6)), (counts[0], (0, 0)));
 }
 
 #[test]
@@ -831,6 +840,7 @@ fn the_page_knows_the_offer() {
         quality: Some(480),
         subtitles: vec![unknown, named, subtitle(3, "hdmv_pgs_subtitle")],
         subtitle: Some(2),
+        then: None,
     };
     let share = Share::start_at(media.clone(), offer.clone(), LOCAL).unwrap();
     let config = |share: &Share| {

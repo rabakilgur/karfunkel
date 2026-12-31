@@ -59,12 +59,6 @@ pub(super) fn describe(network: Network, url: &Url) -> Result<Device> {
 }
 
 impl Services {
-    /// The folder of the version with the wanted subtitles in the picture, if this device needs that.
-    pub(super) fn burnt<'a>(&self, source: &'a Source) -> Option<&'a String> {
-        let shown = source.shown.and_then(|index| source.subtitles.get(index));
-        shown.filter(|_| self.is_vidaa)?.burnt.as_ref()
-    }
-
     /// The types the device plays, such as `video/mp4`. Empty if it does not say.
     fn formats(&self, network: Network) -> Vec<String> {
         let Some(service) = &self.formats else { return Vec::new() };
@@ -386,7 +380,7 @@ impl Receiver for Renderer {
             };
             [kind].iter().chain(others).copied().find(|kind| known(kind))
         };
-        let burnt = self.services.burnt(source);
+        let burnt = source.burnt(!self.services.is_vidaa);
         let file = source.allowed_file().and_then(|(path, kind)| {
             // Without a converted version, it is worth a try.
             let kind = named(kind).or(source.stream.is_none().then_some(kind))?;
@@ -394,9 +388,9 @@ impl Receiver for Renderer {
         });
         let folder = burnt.or(source.stream.as_ref()).map(|path| format!("{base}{path}"));
         // shortcut: only devices that are known to play playlists get one and can jump in the converted version, add others once somebody has tried them.
-        let playlist = folder.as_ref().filter(|_| self.services.is_vidaa).map(|folder| Clip {
-            form: Form::Playlist,
-            url: format!("{folder}index.m3u8"),
+        let playlist = source.following.as_ref().filter(|_| self.services.is_vidaa).map(|path| Clip {
+            form: Form::Following,
+            url: format!("{base}{path}index.m3u8"),
             kind: "application/vnd.apple.mpegurl",
         });
         let stream = folder.map(|url| Clip { form: Form::Endless, url, kind: "video/mpeg" });
@@ -419,7 +413,7 @@ impl Receiver for Renderer {
         (self.starting, self.playing, self.played, self.tries, self.refusal) = (true, playing, false, 0, None);
         self.lowest = None;
         (self.status.phase, self.status.time, self.status.at) = (Phase::Loading, time, Instant::now());
-        let shown = source.shown.filter(|_| self.services.burnt(source).is_none());
+        let shown = source.shown.filter(|_| source.burnt(!self.services.is_vidaa).is_none());
         let shown = shown.and_then(|index| source.subtitles.get(index));
         let metadata = metadata(source, clip, &url, shown, base);
         self.current = Some((source.clone(), clip.clone(), base.to_owned()));
@@ -488,7 +482,7 @@ impl Receiver for Renderer {
         }
     }
 
-    fn show(&mut self, _: Option<usize>) -> Result<bool> {
+    fn show(&mut self, _: &Source) -> Result<bool> {
         Ok(false)
     }
 
@@ -530,15 +524,15 @@ fn metadata(source: &Source, clip: &Clip, url: &str, shown: Option<&Text>, base:
     let class = if source.is_video { "object.item.videoItem" } else { "object.item.audioItem.musicTrack" };
     let seekable = match clip.form {
         Form::File => "DLNA.ORG_OP=01;DLNA.ORG_CI=0",
-        Form::Playlist => "DLNA.ORG_OP=01;DLNA.ORG_CI=1",
+        Form::Playlist | Form::Following => "DLNA.ORG_OP=01;DLNA.ORG_CI=1",
         Form::Endless => "DLNA.ORG_OP=00;DLNA.ORG_CI=1",
     };
     let duration = source
         .duration
         .filter(|_| clip.form != Form::Endless)
         .map(|duration| format!(" duration=\"{}\"", write_time(duration)));
-    let subtitles = shown.map(|text| {
-        let url = escape(&format!("{base}{}.srt", text.path));
+    let subtitles = shown.and_then(|text| text.path.as_ref()).map(|path| {
+        let url = escape(&format!("{base}{path}.srt"));
         format!(
             "<res protocolInfo=\"http-get:*:text/srt:*\">{url}</res>\
              <sec:CaptionInfoEx sec:type=\"srt\">{url}</sec:CaptionInfoEx><sec:CaptionInfo sec:type=\"srt\">{url}</sec:CaptionInfo>"
@@ -669,7 +663,7 @@ mod tests {
     fn nothing_in_a_title_ends_its_element() {
         let source = Source { title: "A <b> & \"c\"".into(), is_video: true, duration: Some(60.), ..Source::default() };
         let clip = Clip { form: Form::File, url: "http://1.2.3.4/a".into(), kind: "video/mp4" };
-        let text = Text { path: "/s/1".into(), ..Text::default() };
+        let text = Text { path: Some("/s/1".into()), ..Text::default() };
         let metadata = metadata(&source, &clip, &clip.url, Some(&text), "http://1.2.3.4");
         assert_eq!(element(&metadata, "title").map(unescape).as_deref(), Some(&*source.title));
         assert!(metadata.contains("duration=\"0:01:00.000\"") && metadata.contains(">http://1.2.3.4/s/1.srt<"));

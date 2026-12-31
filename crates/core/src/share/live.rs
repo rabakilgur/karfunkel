@@ -147,7 +147,7 @@ impl Live {
     /// The number of the segment that has this time in it, and when that starts.
     pub fn segment_at(time: f64) -> (u32, f64) {
         let index = (time.max(0.0) * 1000.0 / SEGMENT as f64) as u32;
-        (index, seconds(start(index)))
+        (index, start_of(index))
     }
 
     pub fn segments(&self) -> u32 {
@@ -461,6 +461,11 @@ impl Live {
         command.args(["-segment_list", "pipe:1", "-segment_list_type", "flat"]);
         command.args(["-segment_start_number", &first.saturating_sub(1).to_string(), "%d.ts"]);
     }
+}
+
+/// When a segment starts, in seconds.
+pub fn start_of(index: u32) -> f64 {
+    seconds(start(index))
 }
 
 /// The largest picture of a quality, lying on its side. Without one, it is the largest that browsers and graphics cards can handle in H.264.

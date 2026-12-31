@@ -258,10 +258,12 @@ impl Receiver for Chromecast {
     }
 
     fn clips(&self, source: &Source, base: &str) -> Vec<Clip> {
+        let burnt = source.burnt(true);
         // Its player is a browser.
-        let file = source.allowed_file().filter(|_| source.plays_in_browsers || source.stream.is_none());
+        let plays_file = burnt.is_none() && source.plays_in_browsers || source.stream.is_none();
+        let file = source.allowed_file().filter(|_| plays_file);
         let file = file.map(|(path, kind)| Clip { form: Form::File, url: format!("{base}{path}"), kind });
-        let stream = source.stream.as_ref().map(|path| Clip {
+        let stream = burnt.or(source.stream.as_ref()).map(|path| Clip {
             form: Form::Playlist,
             url: format!("{base}{path}index.m3u8"),
             kind: "application/x-mpegURL",
@@ -270,16 +272,17 @@ impl Receiver for Chromecast {
     }
 
     fn load(&mut self, source: &Source, clip: &Clip, base: &str, time: f64, playing: bool) -> Result<()> {
-        let tracks = source.subtitles.iter().enumerate().map(|(index, text)| {
-            json!({
+        let tracks = source.subtitles.iter().enumerate().filter_map(|(index, text)| {
+            let path = text.path.as_ref()?;
+            Some(json!({
                 "trackId": index + 1,
                 "type": "TEXT",
                 "subtype": "SUBTITLES",
-                "trackContentId": format!("{base}{}.vtt", text.path),
+                "trackContentId": format!("{base}{path}.vtt"),
                 "trackContentType": "text/vtt",
                 "name": text.title,
                 "language": text.language.as_deref().unwrap_or("und"),
-            })
+            }))
         });
         let mut media = json!({
             "contentId": clip.url,
@@ -310,7 +313,7 @@ impl Receiver for Chromecast {
             "media": media,
             "autoplay": playing,
             "currentTime": time,
-            "activeTrackIds": active(source.shown),
+            "activeTrackIds": active(source),
         });
         let request = self.request(MEDIA, &player, message)?;
         let before = self.media.take().or(self.loading.and_then(|(_, before)| before));
@@ -335,12 +338,12 @@ impl Receiver for Chromecast {
         }
     }
 
-    fn show(&mut self, shown: Option<usize>) -> Result<bool> {
+    fn show(&mut self, source: &Source) -> Result<bool> {
         // It would be lost before the player knows the tracks.
         if self.media.is_none() || self.loading.is_some() {
             return Ok(false);
         }
-        self.control("EDIT_TRACKS_INFO", json!({ "activeTrackIds": active(shown) })).map(|()| true)
+        self.control("EDIT_TRACKS_INFO", json!({ "activeTrackIds": active(source) })).map(|()| true)
     }
 
     fn listen(&mut self, time: Duration) -> Result<()> {
@@ -391,8 +394,9 @@ impl Receiver for Chromecast {
     }
 }
 
-fn active(shown: Option<usize>) -> Vec<usize> {
-    shown.map(|index| index + 1).into_iter().collect()
+fn active(source: &Source) -> Vec<usize> {
+    let is_text = |index: &usize| source.subtitles.get(*index).is_some_and(|text| text.path.is_some());
+    source.shown.filter(is_text).map(|index| index + 1).into_iter().collect()
 }
 
 /// Google's `CastMessage` with a text in it.

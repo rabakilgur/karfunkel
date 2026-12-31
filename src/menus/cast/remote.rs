@@ -6,7 +6,10 @@ use std::sync::{
 };
 
 use async_channel::{Receiver, Sender};
-use karfunkel_core::share::{Answer, Request};
+use karfunkel_core::{
+    cast::Hdr,
+    share::{Answer, Request},
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -32,7 +35,12 @@ pub enum Wish {
     Entry(i64),
     Audio(i64),
     Subtitles(Option<i64>),
+    /// "What did they say?"
+    Replay,
     Quality(Option<u32>),
+    Hdr(Hdr),
+    /// The untouched file instead of a converted version that is not needed any more.
+    Original,
     Stop,
 }
 
@@ -136,6 +144,9 @@ mod tests {
         assert_eq!(read(r#"{"subtitles":null}"#), Some(Wish::Subtitles(None)));
         assert_eq!(read(r#"{"quality":720}"#), Some(Wish::Quality(Some(720))));
         assert_eq!(read(r#""stop""#), Some(Wish::Stop));
+        assert_eq!(read(r#""replay""#), Some(Wish::Replay));
+        let hdr = Hdr { on: true, hdr10_plus: false, dolby_vision: true };
+        assert_eq!(read(r#"{"hdr":{"on":true,"hdr10_plus":false,"dolby_vision":true}}"#), Some(Wish::Hdr(hdr)));
         for nonsense in [r#"{"volume":"loud"}"#, r#"{"command":"quit"}"#, "", "[]"] {
             assert_eq!(read(nonsense), None, "{nonsense}");
         }

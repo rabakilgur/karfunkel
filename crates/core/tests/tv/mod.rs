@@ -641,6 +641,14 @@ fn answer_soap(tv: &Tv, mut stream: TcpStream, formats: &str) {
                 .fold(0., |sum, part| sum * 60. + part.parse::<f64>().unwrap());
             let state = tv.screen().state;
             tv.screen().set(state, target);
+            let Screen { url, vidaa, .. } = tv.screen().clone();
+            if let Some(url) = url.filter(|url| vidaa && url.ends_with(".m3u8")) {
+                let tv = tv.clone();
+                thread::spawn(move || {
+                    tv.fetch(&url, "");
+                    tv.fetch(&url.replace("index.m3u8", &format!("{}.ts", (target / 1.92) as u32)), "");
+                });
+            }
             String::new()
         }
         (_, "Stop") => {

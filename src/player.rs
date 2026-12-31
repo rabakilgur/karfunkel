@@ -295,6 +295,11 @@ impl Player {
         }
     }
 
+    /// The passage that is played again with subtitles, if there is one: those, until when, and what is shown after that.
+    pub fn passage(&self) -> Option<(i64, f64, Option<i64>)> {
+        self.link.replay().as_ref().map(|replay| (replay.track, replay.until, replay.shown))
+    }
+
     /// Undoes what `replay` has changed. Needed before mpv quits, which would remember it.
     pub fn leave_replay(&self, cx: &App) {
         self.link.leave_replay(self.state(cx).track(TrackKind::Subtitles).map(|track| track.id));
