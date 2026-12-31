@@ -181,7 +181,6 @@ impl RecentVideos {
                         .aria_label(tr("Start over"))
                         .focusable()
                         .tab_stop(self.free)
-                        .occlude()
                         .h(px(24.))
                         .px(px(10.))
                         .rounded(px(4.))
