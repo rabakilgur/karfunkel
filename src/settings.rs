@@ -180,7 +180,7 @@ impl Default for Settings {
             maximized: false,
             language: Language::System,
             show_recent: true,
-            remember_videos: false,
+            remember_videos: true,
             quality: Quality::Standard,
             upscaling: Upscaling::default(),
             interpolation: Interpolation::Off,
@@ -569,7 +569,7 @@ mod tests {
             maximized: true,
             language: Language::German,
             show_recent: false,
-            remember_videos: true,
+            remember_videos: false,
             quality: Quality::High,
             upscaling: Upscaling { upscaler: Upscaler::Fsrcnnx8, chroma: ChromaUpscaler::KrigBilateral, sharpen: 0.5 },
             even_loudness: true,
@@ -612,7 +612,7 @@ mod tests {
 
         // One window changes this, and another one, which has not noticed, that.
         let mut one = start.clone();
-        one.remember_videos = false;
+        one.remember_videos = true;
         one.record("volume", Node::Double(80.), &Node::Double(100.));
         one.record("mute", false.into(), &false.into());
         save(&file, &start, &one).unwrap();
