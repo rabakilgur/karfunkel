@@ -34,7 +34,7 @@ mod messages;
 mod native;
 mod pulse;
 mod rate;
-mod ratio;
+pub mod ratio;
 mod recent_videos;
 mod screens;
 mod seek_bar;
@@ -149,6 +149,8 @@ pub struct PlayerWindow {
     rate: rate::Rate,
     /// The ratio the window was last fitted to, or 0.
     fitted: f64,
+    /// Whether mpv draws into the whole window without looking at the shape of the video.
+    stretched: bool,
     awake: (bool, bool),
     /// How far mpv lifts the subtitles.
     lift: i64,
@@ -272,6 +274,7 @@ impl PlayerWindow {
             bars: Default::default(),
             rate: Default::default(),
             fitted: 0.,
+            stretched: false,
             awake: (false, false),
             lift: 0,
             controls: Fade::new(1.),

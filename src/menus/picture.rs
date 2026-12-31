@@ -1,6 +1,6 @@
 //! The popover of the picture button.
 
-use gpui::{Context, Window};
+use gpui::{Context, Window, div, prelude::*};
 use karfunkel_core::{
     interpolation::Interpolation,
     upscaling::{ChromaUpscaler, Upscaler},
@@ -19,6 +19,7 @@ use crate::{
         Slider, action_row, choice_row, hint_choice_row, icon_slider_row, link_row, marked_link_row, note_row,
         separator, slider_row, toggle_row,
     },
+    window::ratio,
 };
 
 /// The properties of the "Colours" page, all from -100 to 100.
@@ -92,6 +93,14 @@ pub fn picture(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page 
     }
     let changed = COLORS.iter().any(|(.., property)| state.number(property) != 0.);
     let (fills, deband) = (state.number("panscan") > 0., state.is_on("deband"));
+    let locked = ratio::filled();
+    let fill_tip = if locked {
+        tr(
+            "The window is locked to the shape of the video, so the picture always fills it. To change that, switch off “Lock window to it” under “Aspect ratio”. Then your own choice counts again.",
+        )
+    } else {
+        tr("Enlarges the picture until there are no black bars. This cuts off a little at the edges.")
+    };
     let rotation = choices::label(ROTATIONS, &state.text("video-rotate"));
     let deinterlace = choices::label(DEINTERLACE, &state.text("deinterlace"));
     let tone_mapping = choices::label(TONE_MAPPING, &state.text("tone-mapping"));
@@ -152,14 +161,18 @@ pub fn picture(menu: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page 
         tone_mapping,
         cx.listener(|menu, _, _, cx| menu.push(hdr, cx)),
     ))
-    .row(toggle_row(
+    .row(div().when(locked, |row| row.opacity(0.4)).child(toggle_row(
         icons::FILL,
         tr("Zoom to fill"),
-        tr("Enlarges the picture until there are no black bars. This cuts off a little at the edges."),
-        fills,
-        cx.listener(move |menu, _, _, _| menu.player.set("panscan", if fills { 0. } else { 1. })),
+        fill_tip,
+        fills || locked,
+        cx.listener(move |menu, _, _, _| {
+            if !locked {
+                menu.player.set("panscan", if fills { 0. } else { 1. });
+            }
+        }),
         cx,
-    ))
+    )))
     .row(toggle_row(
         icons::CROP,
         tr("Crop black bars"),

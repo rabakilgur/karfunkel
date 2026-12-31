@@ -273,6 +273,7 @@ pub const TEXTS: &[(&str, &str)] = &[
     ("How videos brighter than your screen are fitted to it", "Wie Videos, die heller als Ihr Bildschirm sind, an ihn angepasst werden"),
     ("Zoom to fill", "Fenster ausfüllen"),
     ("Enlarges the picture until there are no black bars. This cuts off a little at the edges.", "Vergrößert das Bild, bis keine schwarzen Balken mehr zu sehen sind. An den Rändern geht dabei etwas verloren."),
+    ("The window is locked to the shape of the video, so the picture always fills it. To change that, switch off “Lock window to it” under “Aspect ratio”. Then your own choice counts again.", "Das Fenster ist an die Form des Videos gekoppelt, deshalb füllt das Bild es immer aus. Um das zu ändern, unter „Seitenverhältnis“ die Option „Fenster daran koppeln“ ausschalten. Danach gilt wieder Ihre eigene Wahl."),
     ("Smooth colour gradients", "Farbverläufe glätten"),
     ("Removes visible steps between similar colours, for example in the sky or in fog. Fine detail may get a little softer.", "Beseitigt sichtbare Stufen zwischen ähnlichen Farben, zum Beispiel am Himmel oder im Nebel. Feine Details können etwas weicher werden."),
     // Subtitles

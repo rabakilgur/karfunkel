@@ -29,6 +29,8 @@ use crate::settings;
 static RATIO: AtomicU64 = AtomicU64::new(0);
 /// Whether the user holds the window by its edge or title bar.
 static HELD: AtomicBool = AtomicBool::new(false);
+/// Whether the picture fills the window because the window has its shape.
+static FILLED: AtomicBool = AtomicBool::new(false);
 
 /// The content's size after the window was last fitted, and the area it was fitted for. A phone video may need a much smaller window, and the next video should get the old one back.
 static LAST: Mutex<((i32, i32), f64)> = Mutex::new(((0, 0), 0.));
@@ -124,6 +126,16 @@ fn free(window: HWND) -> bool {
     }
 }
 
+/// Whether the window is locked to the video right now, so that the picture has to fill it.
+pub fn filled() -> bool {
+    FILLED.load(Ordering::Relaxed)
+}
+
+/// Whether content of this size has the ratio, but for the pixel that rounding takes.
+fn matches(size: (u32, u32), ratio: f64) -> bool {
+    (f64::from(size.0) / ratio - f64::from(size.1)).abs() <= 1. + 1. / ratio
+}
+
 fn ratio() -> f64 {
     f64::from_bits(RATIO.load(Ordering::Relaxed))
 }
@@ -187,6 +199,15 @@ impl PlayerWindow {
             // Windows calls GPUI back at once, which has to be done with this update by then.
             cx.spawn(async move |_, _| fit(window, ratio)).detach();
         }
+        let filled = self.fitted > 0. && matches(self.size, ratio);
+        FILLED.store(filled, Ordering::Relaxed);
+        // mpv rounds the size of the picture down, which leaves a black line at the edge of most windows with its shape. Without `keepaspect`, it draws into the whole window, but no longer zooms or moves the picture. `panscan` would do as well, but belongs to the user and is remembered.
+        let moved = ["video-zoom", "video-pan-x", "video-pan-y"].iter().any(|name| state.number(name) != 0.);
+        let stretched = filled && !moved;
+        if stretched != self.stretched {
+            self.stretched = stretched;
+            self.player.set("keepaspect", !stretched);
+        }
     }
 }
 
@@ -210,6 +231,18 @@ mod tests {
         assert_eq!(resized(WMSZ_TOP), rect(100, 100, 1016, 508));
         assert_eq!(resized(WMSZ_BOTTOMLEFT), rect(-100, 100, 1016, 508), "the right side stays");
         assert_eq!(resized(WMSZ_TOPRIGHT), rect(100, 100, 1016, 508), "the bottom stays");
+    }
+
+    #[test]
+    fn only_rounding_counts_as_the_same_shape() {
+        for ratio in [16. / 9., 2.4, 4. / 3., 9. / 16., 0.45] {
+            for width in 400..1900 {
+                let (width, height) = LIMITS.size(f64::from(width), ratio);
+                assert!(matches((width as u32, height as u32), ratio), "{width} x {height}, {ratio}");
+            }
+        }
+        assert!(!matches((1920, 1080), 1.85), "bars of 21 pixels");
+        assert!(!matches((400, 1040), 0.1), "a strip");
     }
 
     #[test]

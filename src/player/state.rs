@@ -95,8 +95,11 @@ pub const OBSERVED: &[&str] = &[
     "target-peak",
     "tone-mapping",
     "video-aspect-override",
+    "video-pan-x",
+    "video-pan-y",
     "video-rotate",
     "video-sync",
+    "video-zoom",
     "volume-max",
 ];
 
