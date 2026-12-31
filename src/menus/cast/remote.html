@@ -13,6 +13,8 @@
         --text: light-dark(#1b1b1b, #fff);
         --muted: light-dark(#5f5f5f, #ababab);
         --line: light-dark(#0000001a, #ffffff1a);
+        --track: light-dark(#00000014, #ffffff17);
+        --pressed: light-dark(#00000024, #ffffff33);
         --accent: light-dark(#005fb8, #60cdff);
         --on-accent: light-dark(#fff, #000);
       }
@@ -28,7 +30,7 @@
         flex-direction: column;
         background: var(--ground);
         color: var(--text);
-        font: 1rem/1.4 "Segoe UI Variable", system-ui;
+        font: 1rem/1.4 "Segoe UI Variable", system-ui, sans-serif;
         user-select: none;
         -webkit-user-select: none;
         /* A double tap must not zoom. */
@@ -54,142 +56,42 @@
         font-size: 0.875rem;
       }
       button,
-      select {
-        color: inherit;
-        font: inherit;
-      }
-      button {
+      select,
+      input {
+        appearance: none;
+        -webkit-appearance: none;
+        margin: 0;
         border: 0;
         background: none;
+        color: inherit;
+        font: inherit;
         touch-action: manipulation;
       }
-      :focus-visible {
+      /* A tap is short, so what it shows fades out slowly. */
+      button,
+      .field {
+        transition: background-color 0.35s, scale 0.35s;
+      }
+      button:active,
+      .field:active {
+        background-color: var(--pressed);
+        scale: 0.96;
+        transition-duration: 0.05s;
+      }
+      :focus {
+        outline: none;
+      }
+      /* Browsers disagree on when a touched list has the focus visibly, so the page says when somebody uses keys. */
+      [data-keys] :focus-visible {
         outline: 2px solid var(--accent);
         outline-offset: 2px;
       }
-      #stop {
-        min-height: 2.75rem;
-        padding: 0 1rem;
-        border: 1px solid var(--line);
-        border-radius: 0.375rem;
-        background: var(--panel);
-      }
-      /* What is needed most is at the bottom, where the thumb is. */
-      main {
-        flex: 1;
-        min-height: 0;
-        overflow-y: auto;
-        padding: 0 1rem 1rem;
-      }
-      label {
-        display: flex;
-        align-items: center;
-        gap: 1rem;
-        min-height: 3.25rem;
-        padding: 0 1rem;
-        background: var(--panel);
-        border: 1px solid var(--line);
-        border-radius: 0.5rem;
-        margin-bottom: 0.25rem;
-      }
-      label span {
-        flex: none;
-      }
-      select {
-        flex: 1;
-        min-width: 0;
-        height: 3.25rem;
-        border: 0;
-        background: transparent;
-        color: var(--muted);
-        text-align: right;
-        text-align-last: right;
-        text-overflow: ellipsis;
-      }
-      option {
-        background: var(--panel);
-        color: var(--text);
-      }
-      ol {
-        margin: 1rem 0 0;
-        padding: 0;
-        list-style: none;
-      }
-      ol button {
-        display: block;
-        width: 100%;
-        min-height: 2.75rem;
-        padding: 0.5rem 1rem;
-        border-radius: 0.375rem;
-        text-align: left;
-        overflow-wrap: anywhere;
-      }
-      ol button[aria-current="true"] {
-        background: var(--panel);
-        box-shadow: inset 3px 0 var(--accent);
-      }
-      footer {
-        padding: 1rem 1rem max(1rem, env(safe-area-inset-bottom));
-        background: var(--panel);
-        border-top: 1px solid var(--line);
-      }
-      h1 {
-        font-size: 1.125rem;
-        font-weight: 600;
-        white-space: nowrap;
-      }
-      .times {
-        display: flex;
-        justify-content: space-between;
-        margin-bottom: 0.25rem;
-        font-variant-numeric: tabular-nums;
-      }
-      input {
-        width: 100%;
-        height: 2.75rem;
-        margin: 0;
-        accent-color: var(--accent);
-      }
-      .buttons {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-      }
-      .buttons button {
-        display: grid;
-        place-items: center;
-        width: 3.5rem;
-        height: 3.5rem;
-        padding: 0;
-        border-radius: 50%;
-      }
-      .buttons button:active,
-      ol button:active {
-        background: var(--line);
-      }
-      .buttons #play {
-        flex: none;
-        width: 4.5rem;
-        height: 4.5rem;
-        background: var(--accent);
-        color: var(--on-accent);
-      }
-      .buttons button:disabled {
-        opacity: 0.3;
-      }
-      .volume {
-        display: flex;
-        align-items: center;
-        margin: 0.5rem 0 0 -0.75rem;
-      }
-      .volume button {
-        display: grid;
-        place-items: center;
-        flex: none;
-        width: 2.75rem;
-        height: 2.75rem;
+      button:disabled,
+      .field:has(:disabled) {
+        opacity: 0.4;
       }
       svg {
+        flex: none;
         width: 1.75rem;
         height: 1.75rem;
         fill: currentColor;
@@ -205,6 +107,321 @@
         stroke-linecap: round;
         stroke-linejoin: round;
       }
+      .tile,
+      .field {
+        display: flex;
+        align-items: center;
+        gap: 0.625rem;
+        min-height: 3.25rem;
+        padding: 0 1rem;
+        background-color: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 0.75rem;
+      }
+      .tile {
+        justify-content: center;
+        min-height: 3rem;
+      }
+      .tile svg {
+        width: 1.375rem;
+        height: 1.375rem;
+      }
+      #stop {
+        min-height: 2.75rem;
+        padding-left: 0.75rem;
+      }
+      /* What is needed most is at the bottom, where the thumb is. */
+      main {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+        padding: 0 1rem 1rem;
+      }
+      .pair {
+        display: flex;
+        gap: 0.5rem;
+        margin-top: 0.5rem;
+      }
+      .pair button {
+        flex: 1 1 auto;
+        padding: 0 0.5rem;
+      }
+      .field {
+        position: relative;
+      }
+      .field > span {
+        flex: none;
+      }
+      .field > svg {
+        width: 1.25rem;
+        height: 1.25rem;
+        margin-left: -0.375rem;
+        color: var(--muted);
+      }
+      select {
+        flex: 1;
+        min-width: 0;
+        height: 3.25rem;
+        padding: 0;
+        color: var(--muted);
+        text-align: right;
+        text-align-last: right;
+        text-overflow: ellipsis;
+      }
+      option {
+        background: var(--panel);
+        color: var(--text);
+      }
+      ol {
+        margin: 1rem 0 0;
+        padding: 0;
+        list-style: none;
+      }
+      ol button {
+        display: flex;
+        align-items: center;
+        gap: 0.75rem;
+        width: 100%;
+        min-height: 2.75rem;
+        padding: 0.5rem 1rem;
+        border-radius: 0.75rem;
+        text-align: left;
+        overflow-wrap: anywhere;
+      }
+      ol button[aria-current="true"]:not(:active) {
+        background-color: var(--panel);
+      }
+      .playing {
+        visibility: hidden;
+        flex: none;
+        display: flex;
+        align-items: flex-end;
+        justify-content: space-between;
+        width: 1rem;
+        height: 1rem;
+        color: var(--accent);
+      }
+      .playing i {
+        width: 0.1875rem;
+        height: 100%;
+        border-radius: 1rem;
+        background: currentColor;
+        transform-origin: bottom;
+        animation: 0.9s ease-in-out infinite alternate playing;
+      }
+      .playing i:nth-child(2) {
+        animation-duration: 0.65s;
+        animation-delay: -0.5s;
+      }
+      .playing i:nth-child(3) {
+        animation-duration: 1.1s;
+        animation-delay: -0.8s;
+      }
+      ol.paused .playing i {
+        animation-play-state: paused;
+      }
+      [aria-current="true"] .playing {
+        visibility: visible;
+      }
+      @keyframes playing {
+        from {
+          transform: scaleY(0.25);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .playing i {
+          animation-play-state: paused;
+        }
+      }
+      footer {
+        margin: 0 0.5rem max(0.5rem, env(safe-area-inset-bottom));
+        padding: 1rem 1rem 0.75rem;
+        background: var(--panel);
+        border-radius: 1.5rem;
+      }
+      h1 {
+        font-size: 1.125rem;
+        font-weight: 600;
+        white-space: nowrap;
+      }
+      .times {
+        display: flex;
+        justify-content: space-between;
+        margin-bottom: 0.25rem;
+        font-variant-numeric: tabular-nums;
+      }
+      /* The line is not the browser's, as each one has its own idea of it. `--at` is how much of it is behind the thumb. */
+      .range {
+        --thumb: 1.5rem;
+        position: relative;
+        display: block;
+        flex: 1;
+        height: 2.75rem;
+      }
+      .range::before {
+        content: "";
+        position: absolute;
+        inset: 0;
+        margin: auto;
+        height: 0.3125rem;
+        border-radius: 1rem;
+        --end: calc(var(--thumb) / 2 + var(--at, 0) * (100% - var(--thumb)));
+        background: linear-gradient(to right, var(--accent) var(--end), var(--track) var(--end));
+      }
+      .range input {
+        position: relative;
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      .range ::-webkit-slider-runnable-track {
+        height: 2.75rem;
+        background: none;
+      }
+      .range ::-webkit-slider-thumb {
+        -webkit-appearance: none;
+        width: var(--thumb);
+        height: var(--thumb);
+        margin-top: calc((2.75rem - var(--thumb)) / 2);
+        border-radius: 50%;
+        background: var(--accent);
+        transition: scale 0.2s;
+      }
+      .range :active::-webkit-slider-thumb {
+        scale: 1.2;
+      }
+      .range ::-moz-range-track {
+        background: none;
+      }
+      .range ::-moz-range-thumb {
+        width: var(--thumb);
+        height: var(--thumb);
+        border: 0;
+        border-radius: 50%;
+        background: var(--accent);
+      }
+      .buttons {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+      }
+      .buttons button,
+      .volume button,
+      .close {
+        flex: none;
+        display: grid;
+        place-items: center;
+        width: 3.5rem;
+        height: 3.5rem;
+        padding: 0;
+        border-radius: 50%;
+      }
+      .buttons button:active,
+      .volume button:active,
+      .close:active {
+        scale: 0.9;
+      }
+      .buttons #play {
+        width: 4.5rem;
+        height: 4.5rem;
+        background-color: var(--accent);
+        color: var(--on-accent);
+      }
+      .buttons #play:active {
+        background-color: color-mix(in srgb, var(--accent) 70%, var(--ground));
+      }
+      .volume {
+        display: flex;
+        align-items: center;
+        gap: 0.25rem;
+        margin: 0.25rem 0 0 -0.75rem;
+      }
+      .volume button,
+      .close {
+        width: 2.75rem;
+        height: 2.75rem;
+      }
+      dialog {
+        width: calc(100% - 1rem);
+        max-width: 33rem;
+        max-height: calc(100dvh - 4rem);
+        margin: auto auto max(0.5rem, env(safe-area-inset-bottom));
+        padding: 0.5rem 1rem 1rem;
+        overflow-y: auto;
+        border: 0;
+        border-radius: 1.5rem;
+        background: var(--ground);
+        color: var(--text);
+      }
+      dialog::backdrop {
+        background: #0008;
+        -webkit-backdrop-filter: blur(6px);
+        backdrop-filter: blur(6px);
+      }
+      dialog[open] {
+        animation: 0.25s cubic-bezier(0.2, 0.8, 0.2, 1) rise;
+      }
+      dialog[open]::backdrop {
+        animation: 0.25s appear;
+      }
+      @keyframes rise {
+        from {
+          translate: 0 2rem;
+          opacity: 0;
+        }
+      }
+      @keyframes appear {
+        from {
+          opacity: 0;
+        }
+      }
+      dialog header {
+        padding: 0 0 0.5rem;
+      }
+      h2 {
+        flex: 1;
+        margin: 0;
+        font-size: 1.125rem;
+        font-weight: 600;
+      }
+      .close {
+        margin-right: -0.625rem;
+      }
+      dialog .field,
+      dialog .tile {
+        width: 100%;
+        margin-top: 0.5rem;
+      }
+      dialog p {
+        padding: 0.5rem 1rem 0;
+      }
+      #hdr .field > span {
+        flex: 1;
+      }
+      input[role="switch"] {
+        position: relative;
+        width: 3rem;
+        height: 1.75rem;
+        border-radius: 1rem;
+        background: var(--pressed);
+        transition: background 0.2s;
+      }
+      input[role="switch"]::before {
+        content: "";
+        position: absolute;
+        inset: 0.25rem auto 0.25rem 0.25rem;
+        width: 1.25rem;
+        border-radius: 50%;
+        background: #fff;
+        transition: translate 0.2s;
+      }
+      input[role="switch"]:checked {
+        background: var(--accent);
+      }
+      input[role="switch"]:checked::before {
+        translate: 1.25rem;
+        background: var(--on-accent);
+      }
       /* On its side, a phone has room for the buttons beside the rest. */
       @media (max-height: 30rem) and (orientation: landscape) {
         body {
@@ -215,8 +432,7 @@
         footer {
           grid-area: 1 / 2 / span 2;
           overflow-y: auto;
-          border-top: 0;
-          border-left: 1px solid var(--line);
+          margin-top: 0.5rem;
         }
       }
       #gone {
@@ -234,17 +450,25 @@
     <p id="gone" role="alert" hidden></p>
     <header>
       <p id="tv"></p>
-      <button id="stop"></button>
+      <button id="stop" class="tile"><svg viewBox="0 0 24 24"><rect x="5.5" y="5.5" width="13" height="13" rx="2.5" /></svg><span></span></button>
     </header>
     <main>
-      <label id="subtitles"><span></span><select></select></label>
-      <label id="audio"><span></span><select></select></label>
-      <label id="quality"><span></span><select></select></label>
+      <label id="subtitles" class="field"><span></span><select></select><svg viewBox="0 0 24 24"><path d="m8 9.5 4-4 4 4M8 14.5l4 4 4-4" class="line" /></svg></label>
+      <div class="pair">
+        <button id="replay" class="tile">
+          <svg viewBox="0 0 24 24"><path d="M5.5 4h13A2.5 2.5 0 0 1 21 6.5v8a2.5 2.5 0 0 1-2.5 2.5H12l-4.5 4v-4h-2A2.5 2.5 0 0 1 3 14.5v-8A2.5 2.5 0 0 1 5.5 4zM9.8 8.7a2.2 2.2 0 1 1 3.2 2c-.7.3-1 .7-1 1.3M12 14.1v.01" class="line" /></svg>
+          <span></span>
+        </button>
+        <button id="more" class="tile">
+          <svg viewBox="0 0 24 24"><path d="M3 7h10M17.5 7H21M3 17h3.5M11 17h10" class="line" /><circle cx="15.2" cy="7" r="2.3" class="line" /><circle cx="8.8" cy="17" r="2.3" class="line" /></svg>
+          <span></span>
+        </button>
+      </div>
       <ol></ol>
     </main>
     <footer>
       <h1></h1>
-      <input id="time" type="range" min="0" step="1" />
+      <span class="range"><input id="time" type="range" min="0" step="1" /></span>
       <p class="times"><span id="now"></span><span id="all"></span></p>
       <div class="buttons">
         <button id="previous"><svg viewBox="0 0 24 24"><path d="M6 5v14M19 5.5v13L9 12z" class="line" /></svg></button>
@@ -261,11 +485,26 @@
       </div>
       <div class="volume">
         <button id="mute">
-          <svg viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 19V5L7.500 9.500z" class="line" /><path id="waves" d="M15.500 9a4.500 4.500 0 0 1 0 6M18 6.500a8 8 0 0 1 0 11" class="line" /><path id="cross" d="m16 9.500 5 5m0-5-5 5" class="line" /></svg>
+          <svg viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 19V5L7.5 9.5z" class="line" /><path id="waves" d="M15.5 9a4.5 4.5 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11" class="line" /><path id="cross" d="m16 9.5 5 5m0-5-5 5" class="line" /></svg>
         </button>
-        <input id="volume" type="range" min="0" max="100" step="1" />
+        <span class="range"><input id="volume" type="range" min="0" max="100" step="1" /></span>
       </div>
     </footer>
+    <dialog aria-labelledby="options">
+      <header>
+        <h2 id="options"></h2>
+        <button class="close"><svg viewBox="0 0 24 24"><path d="m6.5 6.5 11 11m0-11-11 11" class="line" /></svg></button>
+      </header>
+      <label id="audio" class="field"><span></span><select></select><svg viewBox="0 0 24 24"><path d="m8 9.5 4-4 4 4M8 14.5l4 4 4-4" class="line" /></svg></label>
+      <label id="quality" class="field"><span></span><select></select><svg viewBox="0 0 24 24"><path d="m8 9.5 4-4 4 4M8 14.5l4 4 4-4" class="line" /></svg></label>
+      <div id="hdr">
+        <label class="field"><span>HDR</span><input id="on" type="checkbox" role="switch" /></label>
+        <label class="field"><span>HDR10+</span><input id="hdr10_plus" type="checkbox" role="switch" /></label>
+        <label class="field"><span>Dolby Vision</span><input id="dolby_vision" type="checkbox" role="switch" /></label>
+        <p></p>
+      </div>
+      <button id="original" class="tile"></button>
+    </dialog>
     <script>
       const german = {
         locale: "de",
@@ -273,6 +512,16 @@
         waits: "Lädt auf",
         stop: "Beenden",
         subtitles: "Untertitel",
+        replay: "Was wurde gesagt?",
+        more: "Mehr Optionen",
+        close: "Schließen",
+        original: "Zurück zum Originalvideo",
+        hdr: {
+          grey: "HDR10+ oder Dolby Vision ausschalten, wenn das Bild grau aussieht.",
+          impossible: "Gerade kein HDR: Mit dieser Qualität, Tonspur oder diesen Untertiteln bekommt der Fernseher ein umgewandeltes Video.",
+          refused: "Der Fernseher kann die Originaldatei nicht abspielen und bekommt ein umgewandeltes Video ohne HDR.",
+          still: "Gerade kein HDR: Der Fernseher bekommt noch das umgewandelte Video von den Untertiteln. Das Original startet ihn neu.",
+        },
         audio: "Ton",
         quality: "Qualität",
         qualities: { null: "Originalauflösung", 360: "Niedrig" },
@@ -294,6 +543,16 @@
         waits: "Loading on",
         stop: "Stop",
         subtitles: "Subtitles",
+        replay: "What did they say?",
+        more: "More options",
+        close: "Close",
+        original: "Back to the original video",
+        hdr: {
+          grey: "Turn off HDR10+ or Dolby Vision if the picture looks grey.",
+          impossible: "No HDR right now: with this quality, sound track or subtitles, the TV gets a converted video.",
+          refused: "The TV can't play the original file and gets a converted video without HDR.",
+          still: "No HDR right now: the TV still gets the converted video from when it had subtitles. The original starts it anew.",
+        },
         audio: "Audio",
         quality: "Quality",
         qualities: { null: "Source resolution", 360: "Low" },
@@ -312,6 +571,7 @@
       const text = navigator.language.toLowerCase().startsWith("de") ? german : english;
       const $ = (id) => document.getElementById(id);
       const list = document.querySelector("ol");
+      const dialog = document.querySelector("dialog");
       let state = {};
       // When `state` was true, for the time in between.
       let since = 0;
@@ -324,9 +584,12 @@
       let failures = 0;
 
       document.documentElement.lang = text.locale;
-      $("stop").textContent = text.stop;
+      for (const id of ["stop", "replay", "more"]) $(id).lastElementChild.textContent = text[id];
+      $("options").textContent = text.more;
+      $("original").textContent = text.original;
+      document.querySelector(".close").ariaLabel = text.close;
       $("gone").textContent = text.gone;
-      for (const id of ["subtitles", "audio", "quality"]) $(id).firstChild.textContent = text[id];
+      for (const id of ["subtitles", "audio", "quality"]) $(id).querySelector("span").textContent = text[id];
       for (const id of ["time", "volume", "previous", "next", "back", "forward", "mute"]) $(id).ariaLabel = text[id];
 
       const shown = (seconds) => {
@@ -340,14 +603,23 @@
         return Math.min(time, state.duration ?? Infinity);
       };
 
+      function setRange(id, value) {
+        $(id).value = value;
+        showRange(id);
+      }
+      function showRange(id) {
+        const { value, max, parentNode } = $(id);
+        parentNode.style.setProperty("--at", max > 0 ? value / max : 0);
+      }
+
       function showTime() {
         if (dragging || state.time == null) return;
-        $("time").value = now();
+        setRange("time", now());
         $("now").textContent = shown(now());
       }
 
       function fill(id, choices, selected) {
-        const select = $(id).lastChild;
+        const select = $(id).querySelector("select");
         // An open list would close.
         const key = JSON.stringify(choices);
         if (select.dataset.key !== key) {
@@ -370,17 +642,31 @@
         $("mute").ariaPressed = state.muted;
         $("waves").toggleAttribute("hidden", silent);
         $("cross").toggleAttribute("hidden", !silent);
-        if (document.activeElement !== $("volume") || !dragging) $("volume").value = state.muted ? 0 : state.volume;
+        if (document.activeElement !== $("volume") || !dragging) setRange("volume", state.muted ? 0 : state.volume);
+        list.className = state.paused || state.waits ? "paused" : "";
 
         const tracks = (kind) => state[kind].map((track) => [track.id, track.name]);
         const selected = (kind) => state[kind].find((track) => track.selected)?.id;
-        $("subtitles").hidden = !state.subtitles.length;
+        $("subtitles").hidden = $("replay").hidden = !state.subtitles.length;
         fill("subtitles", [["", text.off], ...tracks("subtitles")], selected("subtitles"));
         $("audio").hidden = state.audio.length < 2;
         fill("audio", tracks("audio"), selected("audio"));
         $("quality").hidden = state.qualities.length < 2;
         const names = { 1080: "Full HD", 720: "HD", 480: "SD", ...text.qualities };
         fill("quality", state.qualities.map(([height, size]) => [height ?? "", names[height] + (size && ` (${size})`)]), state.quality);
+
+        const { hdr } = state;
+        $("hdr").hidden = !hdr;
+        if (hdr) {
+          for (const id of ["on", "hdr10_plus", "dolby_vision"]) $(id).checked = hdr.chosen[id];
+          $("on").disabled = !hdr.possible;
+          $("hdr10_plus").disabled = $("dolby_vision").disabled = !hdr.possible || !hdr.chosen.on;
+          const reason = !hdr.possible ? "impossible" : !hdr.chosen.on ? "" : state.original ? "still" : hdr.refused ? "refused" : "grey";
+          $("hdr").lastElementChild.textContent = text.hdr[reason] ?? "";
+        }
+        $("original").hidden = !state.original;
+        $("more").hidden = $("audio").hidden && $("quality").hidden && !hdr && !state.original;
+        if ($("more").hidden) dialog.close();
         showTime();
       }
 
@@ -397,7 +683,10 @@
         list.replaceChildren(
           ...entries.map((entry, index) => {
             const button = document.createElement("button");
-            button.textContent = entry.name;
+            const icon = document.createElement("span");
+            icon.className = "playing";
+            icon.append(...[1, 2, 3].map(() => document.createElement("i")));
+            button.append(icon, entry.name);
             button.ariaCurrent = entry.current;
             button.onclick = () => wish({ entry: index });
             const item = document.createElement("li");
@@ -433,6 +722,7 @@
       function gone(isGone) {
         $("gone").hidden = !isGone;
         for (const tag of ["header", "main", "footer"]) document.querySelector(tag).hidden = isGone;
+        if (isGone) dialog.close();
       }
 
       // Sends what a button wants, and shows it at once.
@@ -456,8 +746,26 @@
       $("next").onclick = () => wish("next");
       $("stop").onclick = () => wish("stop");
       $("mute").onclick = () => wish({ muted: !state.muted }, { muted: !state.muted });
+      $("replay").onclick = () => wish("replay", { time: Math.max(0, now() - 8) });
+      $("more").onclick = () => dialog.showModal();
+      document.querySelector(".close").onclick = () => dialog.close();
+      // Beside it, only the dialog itself is hit.
+      dialog.onclick = (event) => {
+        if (event.target === dialog) dialog.close();
+      };
+      $("original").onclick = () => {
+        wish("original", { original: false });
+        dialog.close();
+      };
+      for (const id of ["on", "hdr10_plus", "dolby_vision"]) {
+        $(id).onchange = () => {
+          const chosen = { ...state.hdr.chosen, [id]: $(id).checked };
+          wish({ hdr: chosen }, { hdr: { ...state.hdr, chosen } });
+        };
+      }
       $("time").oninput = () => {
         dragging = true;
+        showRange("time");
         $("now").textContent = shown($("time").value);
       };
       $("time").onchange = () => {
@@ -468,6 +776,7 @@
       let sent = 0;
       $("volume").oninput = () => {
         dragging = true;
+        showRange("volume");
         // Enough to hear it at once.
         if (performance.now() - sent < 150) return;
         sent = performance.now();
@@ -480,7 +789,7 @@
         wish({ volume }, { volume, muted: false });
       };
       const select = (id, send) => {
-        const list = $(id).lastChild;
+        const list = $(id).querySelector("select");
         list.onchange = () => send(list.value === "" ? null : Number(list.value));
       };
       const track = (kind) => (id) =>
@@ -488,6 +797,10 @@
       select("subtitles", track("subtitles"));
       select("audio", track("audio"));
       select("quality", (quality) => wish({ quality }, { quality }));
+      // Safari only shows that something is pressed if the page listens to touches.
+      document.addEventListener("touchstart", () => {}, { passive: true });
+      document.addEventListener("keydown", () => (document.documentElement.dataset.keys = ""));
+      document.addEventListener("pointerdown", () => delete document.documentElement.dataset.keys);
       document.onvisibilitychange = look;
       setInterval(showTime, 250);
       look();
