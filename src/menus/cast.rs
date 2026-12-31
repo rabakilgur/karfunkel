@@ -9,9 +9,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui::{AnyElement, App, AppContext as _, Context, Entity, Global, SharedString, Task, Window, prelude::*};
+use gpui::{
+    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, Global, SharedString, Task, Window, div, prelude::*,
+    px,
+};
 use karfunkel_core::{
-    cast::{Action, Cast, Device, End, Follower, Here, Network, Order, Phase, Report, Search, Source, Status},
+    cast::{Action, Cast, Device, End, Follower, Hdr, Here, Network, Order, Phase, Report, Search, Source, Status},
     mpv::Node,
     share::Media,
 };
@@ -29,7 +32,7 @@ use crate::{
         state::{Entry, Hold, TrackKind},
     },
     remembered, settings,
-    widgets::{action_row, link_row, note_row, value_row},
+    widgets::{action_row, link_row, note_row, toggle_row, value_row},
     window::toast,
 };
 
@@ -72,6 +75,8 @@ struct Session {
     source: Option<(Source, Option<String>)>,
     /// Counts the sources, as reports about earlier ones mean nothing any more.
     number: u64,
+    /// Whether the TV gets a converted version of it.
+    converted: bool,
     follower: Follower,
     has_played: bool,
     before: Before,
@@ -204,6 +209,7 @@ impl Casting {
             tv: None,
             source: None,
             number: 0,
+            converted: false,
             follower: Follower::new(paused),
             has_played: false,
             before,
@@ -253,7 +259,11 @@ impl Casting {
                     cx.notify();
                 }
             }
-            Report::Status(..) => {}
+            Report::Converted(number, converted) if number == session.number => {
+                session.converted = converted;
+                cx.notify();
+            }
+            Report::Status(..) | Report::Converted(..) => {}
             Report::Ended(end) => {
                 let name = &session.name;
                 let text = match end {
@@ -392,7 +402,9 @@ impl Casting {
             return self.end(true, cx);
         }
         let Some((share, _)) = server.ready(cx) else { return };
-        let mut source = share.source(state.title.clone(), settings::get(cx).share_quality);
+        let settings = settings::get(cx);
+        let mut source = share.source(state.title.clone(), settings.share_quality);
+        source.hdr = settings.tv_hdr.get(&session.device.name).copied().unwrap_or_else(|| session.device.hdr());
         let mut only_subtitles = false;
         if let Some((last, _)) = &session.source {
             // It may only be known better by now.
@@ -406,6 +418,7 @@ impl Casting {
         share.set_pages(move |request| remote::answer(&*board.upgrade()?, request));
         if !only_subtitles {
             session.number += 1;
+            session.converted = false;
             session.follower = Follower::new(state.paused);
             tv.phase = Phase::Loading;
         }
@@ -606,6 +619,69 @@ fn page(finder: &Entity<Finder>, menu: &Menu, cx: &mut Context<Menu>) -> Page {
             cx.listener(|menu, _, _, cx| menu.push(remote_page, cx)),
         ))
         .rows(media.and_then(|media| share::quality_row(&media, cx)))
+        .rows(hdr_rows(cx))
+}
+
+/// What the TV gets of a video in HDR.
+fn hdr_rows(cx: &App) -> Vec<AnyElement> {
+    let Some(session) = &casting(cx).read(cx).session else { return Vec::new() };
+    let Some((source, _)) = &session.source else { return Vec::new() };
+    let Some(possible) = session.device.takes_hdr(source) else { return Vec::new() };
+    let row = |glyph, label, tip, enabled: bool, part: fn(&mut Hdr) -> &mut bool| {
+        let (tv, mut changed) = (session.device.name.clone(), source.hdr);
+        let on = *part(&mut changed);
+        *part(&mut changed) = !on;
+        let change = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            if enabled {
+                settings::update(cx, |settings| {
+                    settings.tv_hdr.insert(tv.clone(), changed);
+                });
+                casting(cx).clone().update(cx, |casting, cx| casting.load(cx));
+            }
+        };
+        let row = toggle_row(glyph, label, tip, on, change, cx);
+        let is_part = glyph.is_empty();
+        div().when(is_part, |row| row.pl(px(14.))).when(!enabled, |row| row.opacity(0.4)).child(row).into_any_element()
+    };
+    let parts = possible && source.hdr.on;
+    let mut rows = vec![
+        row(
+            icons::HDR,
+            tr("HDR"),
+            tr(
+                "Sends videos in HDR as they are. Without it, this computer converts them to normal colours while they play. Each TV remembers its own choice.",
+            ),
+            possible,
+            |hdr| &mut hdr.on,
+        ),
+        row(
+            "",
+            tr("HDR10+"),
+            tr(
+                "Adjusts the brightness to each scene, on TVs that know HDR10+. Turn it off if the picture looks grey. The TV shows the video in HDR10 then.",
+            ),
+            parts,
+            |hdr| &mut hdr.hdr10_plus,
+        ),
+        row(
+            "",
+            tr("Dolby Vision"),
+            tr(
+                "Adjusts the picture to each scene, on TVs that know Dolby Vision. Turn it off if the picture looks grey. Videos that have nothing but Dolby Vision keep it.",
+            ),
+            parts,
+            |hdr| &mut hdr.dolby_vision,
+        ),
+    ];
+    let note = match (possible, source.hdr.on && session.converted) {
+        (false, _) => {
+            Some(tr("No HDR right now: with this quality, sound track or subtitles, the TV gets a converted video."))
+        }
+        (true, true) => Some(tr("The TV can't play the original file and gets a converted video without HDR.")),
+        (true, false) => None,
+    };
+    rows.extend(note.map(|note| note_row(note).into_any_element()));
+    rows
 }
 
 fn remote_page(_: &mut Menu, _: &mut Window, cx: &mut Context<Menu>) -> Page {

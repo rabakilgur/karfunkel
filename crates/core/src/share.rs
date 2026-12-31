@@ -1,6 +1,6 @@
 //! Serves the current file to browsers on the local network.
 
-mod hdr;
+pub(crate) mod hdr;
 mod http;
 pub(crate) mod live;
 mod subtitles;
@@ -25,7 +25,7 @@ use std::{
 use anyhow::{Context, Result, anyhow};
 use serde_json::json;
 
-use crate::cast::{Source, Text};
+use crate::cast::{Hdr, Source, Text};
 
 use self::{
     http::Server,
@@ -160,7 +160,7 @@ impl Share {
     /// Where the file itself is, below any of `urls`, and its type.
     pub fn file(&self) -> (String, &'static str) {
         let shared = self.server.current();
-        (shared.file_url(""), shared.media.content_type())
+        (shared.file_url(false), shared.media.content_type())
     }
 
     /// Where the HLS version is, below any of `urls`, with subtitles burnt in if there are any. `None` if the duration is not known.
@@ -200,8 +200,6 @@ impl Share {
         let texts: Vec<_> = offer.subtitles.iter().filter(|subtitle| subtitle.is_text()).collect();
         // TVs play the first sound track, as browsers do. Another one has to come first for that.
         let has_sound = shared.sound.is_some() || media.audio_stream.is_none_or(|index| index <= 1);
-        let has_file = untouched && burnt.is_none() && has_sound;
-        let sound = if shared.sound.is_some() { "sound/" } else { "" };
         let folder = |burnt| {
             let playlist = self.stream(converted, burnt)?;
             Some(playlist.replace("index.m3u8", ""))
@@ -211,8 +209,10 @@ impl Share {
             title,
             duration: Some(media.duration).filter(|duration| *duration > 0.0),
             is_video: media.width > 0,
-            file: has_file.then(|| (shared.file_url(sound), media.content_type())),
-            plain: has_file.then(|| shared.file_url(&format!("hdr10/{sound}"))),
+            file: (untouched && burnt.is_none() && has_sound)
+                .then(|| (shared.file_url(shared.sound.is_some()), media.content_type())),
+            is_hdr: media.is_hdr(),
+            hdr: Hdr::default(),
             plays_in_browsers: media.plays_in_browsers(),
             stream: folder(burnt),
             smaller: (converted != smaller).then(|| [address(converted), address(smaller)]),
@@ -305,8 +305,9 @@ impl Shared {
         format!("/subtitles/{}/", self.generation)
     }
 
-    /// Of the file as it is, or in the folder `hdr10/` with nothing better than HDR10, `sound/` with the chosen sound track first, or both in this order.
-    fn file_url(&self, folder: &str) -> String {
+    /// Of the file as it is, or with the chosen sound track first.
+    fn file_url(&self, sound_first: bool) -> String {
+        let folder = if sound_first { "sound/" } else { "" };
         format!("/video/{}/{folder}{}", self.generation, http::encode(&self.name))
     }
 }
@@ -338,7 +339,7 @@ fn page(shared: &Shared) -> String {
     });
     let selected = offer.subtitle.and_then(|index| offer.subtitles.get(index)).filter(|subtitle| can_show(subtitle));
     let config = json!({
-        "file": plays_file.then(|| [shared.file_url(""), format!("{}{codec}", media.content_type())]),
+        "file": plays_file.then(|| [shared.file_url(false), format!("{}{codec}", media.content_type())]),
         "live": has_live.then(|| shared.live_url()),
         "texts": shared.texts_url(),
         "qualities": media.qualities(false).into_iter().map(|it| [quality_name(it), media.size(it)]).collect::<Vec<_>>(),
@@ -477,6 +478,10 @@ impl Media {
         (even(self.width), even(self.height))
     }
 
+    fn is_hdr(&self) -> bool {
+        matches!(self.transfer.as_str(), "pq" | "hlg")
+    }
+
     /// Whether browsers in general can play the file as it is. When unsure, no.
     pub fn plays_in_browsers(&self) -> bool {
         // Browsers play the first sound track. A higher index means that there may be others before the selected one.
@@ -485,8 +490,7 @@ impl Media {
         }
         let video = self.video_codec.as_deref();
         let audio = self.audio_codec.as_deref();
-        let is_common_picture = matches!(self.pixel_format.as_str(), "yuv420p" | "yuvj420p" | "nv12")
-            && !matches!(self.transfer.as_str(), "pq" | "hlg");
+        let is_common_picture = matches!(self.pixel_format.as_str(), "yuv420p" | "yuvj420p" | "nv12") && !self.is_hdr();
         // Browsers leave out a sound track they cannot play without an error, so those must be certain. The page notices a missing picture.
         match self.content_type() {
             "video/mp4" => {

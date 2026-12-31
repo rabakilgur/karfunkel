@@ -14,6 +14,7 @@ use std::{
 
 use gpui::{App, Bounds, Global, Pixels};
 use karfunkel_core::{
+    cast::Hdr,
     interpolation::Interpolation,
     mpv::Node,
     paths,
@@ -163,6 +164,8 @@ pub struct Settings {
     pub port: u16,
     /// The quality that viewers of a shared video get at first, or `None` for the best one that does not take a fast computer to convert to.
     pub share_quality: Option<u32>,
+    /// What TVs get of videos in HDR, by their names, if the user has changed it.
+    pub tv_hdr: BTreeMap<String, Hdr>,
     /// The properties from `KEPT` that the user has changed.
     mpv: BTreeMap<String, Node>,
     /// There is a file, but it could not be read. It must not be replaced then.
@@ -196,6 +199,7 @@ impl Default for Settings {
             lock_ratio: false,
             port: 80,
             share_quality: None,
+            tv_hdr: BTreeMap::new(),
             mpv: BTreeMap::new(),
             unread: false,
         }
@@ -575,6 +579,7 @@ mod tests {
             pause_locked: false,
             crop_bars: true,
             port: 8080,
+            tv_hdr: [("Bedroom".to_owned(), Hdr { dolby_vision: false, ..Hdr::default() })].into(),
             ..Settings::default()
         };
         settings.equalizer[2] = -3.5;

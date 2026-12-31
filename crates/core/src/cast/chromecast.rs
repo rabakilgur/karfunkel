@@ -259,7 +259,7 @@ impl Receiver for Chromecast {
 
     fn clips(&self, source: &Source, base: &str) -> Vec<Clip> {
         // Its player is a browser.
-        let file = source.file.as_ref().filter(|_| source.plays_in_browsers || source.stream.is_none());
+        let file = source.allowed_file().filter(|_| source.plays_in_browsers || source.stream.is_none());
         let file = file.map(|(path, kind)| Clip { form: Form::File, url: format!("{base}{path}"), kind });
         let stream = source.stream.as_ref().map(|path| Clip {
             form: Form::Playlist,

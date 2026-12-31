@@ -12,6 +12,7 @@ use std::{
 };
 
 use karfunkel_core::{
+    cast::Hdr,
     ffmpeg,
     share::{Answer, Media, Offer, Share, Subtitle},
 };
@@ -780,8 +781,10 @@ fn the_chosen_sound_comes_first() {
         assert_eq!(whole.len(), original.len());
         let part = get(&second, &url, "Range: bytes=200-900\r\n");
         assert_eq!((part.status, &part.body[..]), (206, &whole[200..=900]));
-        let plain = second.source("Film".into(), None).plain.unwrap();
-        assert!(plain.contains("/hdr10/sound/") && get(&second, &plain, "").body == whole);
+        let mut hidden = second.source("Film".into(), None);
+        hidden.hdr = Hdr { dolby_vision: false, ..Hdr::default() };
+        let address = hidden.allowed_file().unwrap().0;
+        assert!(address != url && get(&second, &address, "").body == whole);
         let changed = directory.file("changed.mkv", &whole);
         let (text, sound) = (describe(&changed), "-map 0:a:0 -f s16le");
         assert!(text.find("(eng): Audio").unwrap() < text.find("(ger): Audio").unwrap(), "{text}");
@@ -799,12 +802,14 @@ fn hdr10_plus_can_be_hidden() {
     let (mut content, at) = (noise(300_000), 140_000);
     content[at..at + 6].copy_from_slice(&[0xB5, 0, 0x3C, 0, 1, 4]);
     let share = Share::start_at(media(&directory.file("clip.mkv", &content), 10.0), Offer::default(), LOCAL).unwrap();
-    let source = share.source("Film".into(), None);
-    let (file, plain) = (source.file.unwrap().0, source.plain.unwrap());
-    assert!(get(&share, &file, "").body == content, "others get the file as it is");
+    let mut source = share.source("Film".into(), None);
+    assert_eq!(source.allowed_file(), source.file, "without a choice, it is the file as it is");
+    assert!(get(&share, &source.allowed_file().unwrap().0, "").body == content);
+    source.hdr.hdr10_plus = false;
+    let address = source.allowed_file().unwrap().0;
     content[at + 2] = 0xFF;
-    assert!(get(&share, &plain, "").body == content);
-    let part = get(&share, &plain, "Range: bytes=140002-140003\r\n");
+    assert!(get(&share, &address, "").body == content);
+    let part = get(&share, &address, "Range: bytes=140002-140003\r\n");
     assert_eq!((part.status, &part.body[..]), (206, &[0xFF, 0][..]));
 }
 

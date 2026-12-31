@@ -16,7 +16,7 @@ use std::{
 
 use super::{
     DLNA_FLAGS, Shared,
-    hdr::OnlyHdr10,
+    hdr::{Hidden, Hiding},
     live::Variant,
     page,
     subtitles::{Reader, to_srt},
@@ -300,28 +300,22 @@ fn answer_viewer(shared: &Shared, stream: &TcpStream, request: &Request) -> io::
         if request.header("accept").is_some_and(|kinds| kinds.contains("text/html")) {
             return text("text/html; charset=utf-8", "", &page(shared));
         }
-        let location = format!("Location: {}\r\n", shared.file_url(""));
+        let location = format!("Location: {}\r\n", shared.file_url(false));
         return send(stream, request, "302 Found", "text/plain", &location, 0, io::empty()).map(|()| true);
     }
     if path == "/hls.js" {
         return text("text/javascript; charset=utf-8", "", include_str!("hls.light.min.js"));
     }
-    if let Some(path) = path.strip_prefix(&format!("/video/{}/", shared.generation)) {
-        let only_hdr10 = path.strip_prefix("hdr10/");
-        let path = only_hdr10.unwrap_or(path);
+    let (hidden, file) = Hidden::split(path);
+    if let Some(path) = file.strip_prefix(&format!("/video/{}/", shared.generation)) {
         let name = path.strip_prefix("sound/").filter(|_| shared.sound.is_some());
         let patch = shared.sound.as_ref().filter(|_| name.is_some());
         if name.unwrap_or(path) == shared.name
             && let Ok(file) = File::open(&shared.media.path)
         {
             let headers = dlna_headers(shared, request, true);
-            let file = Patched { file, patch };
-            let kind = shared.media.content_type();
-            return match only_hdr10 {
-                Some(_) => send_file(stream, request, kind, &headers, OnlyHdr10(file)),
-                None => send_file(stream, request, kind, &headers, file),
-            }
-            .map(|()| true);
+            let file = Hiding { file: Patched { file, patch }, hidden };
+            return send_file(stream, request, shared.media.content_type(), &headers, file).map(|()| true);
         }
     }
     if let Some(id) = path.strip_prefix(&shared.texts_url()).and_then(|name| name.strip_suffix(".srt"))

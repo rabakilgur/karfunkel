@@ -7,12 +7,15 @@ use std::{
     io::{Read, Write},
     net::{Ipv4Addr, SocketAddrV4, TcpStream, UdpSocket},
     path::PathBuf,
-    sync::mpsc::{self, Receiver},
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, Receiver},
+    },
     time::{Duration, Instant},
 };
 
 use karfunkel_core::{
-    cast::{Cast, Device, End, Network, Order, Phase, Report, Search, Source, Status},
+    cast::{Cast, Device, End, Hdr, Network, Order, Phase, Report, Search, Source, Status},
     ffmpeg,
     share::{Media, Offer, SOURCE, Share, Subtitle},
 };
@@ -73,8 +76,11 @@ const MPEG4: &str = "-c:v mpeg4 -c:a mp3";
 
 /// A connection to a TV that was found.
 struct Room {
+    device: Device,
     cast: Cast,
     reports: Receiver<Report>,
+    /// Which sources the TV got, by their numbers, and whether in a converted version.
+    converted: Arc<Mutex<Vec<(u64, bool)>>>,
     tv: Tv,
 }
 
@@ -94,11 +100,17 @@ impl Room {
         assert_eq!(devices[0].is_chromecast(), is_chromecast);
         assert_eq!(devices[0].name, if is_chromecast { "Living room" } else { "Bedroom & TV" });
         let (sender, reports) = mpsc::channel();
-        let cast = Cast::start(network, devices[0].clone(), None, move |report| drop(sender.send(report))).unwrap();
+        let converted = Arc::<Mutex<Vec<(u64, bool)>>>::default();
+        let numbers = converted.clone();
+        let report = move |report| match report {
+            Report::Converted(number, converted) => numbers.lock().unwrap().push((number, converted)),
+            report => drop(sender.send(report)),
+        };
+        let cast = Cast::start(network, devices[0].clone(), None, report).unwrap();
         let first = reports.recv_timeout(Duration::from_secs(10)).unwrap();
         let Report::Connected(status) = first else { panic!("{first:?}") };
         assert_eq!((status.volume, status.muted), (Some(40.), Some(false)));
-        Self { cast, reports, tv }
+        Self { device: devices[0].clone(), cast, reports, converted, tv }
     }
 
     /// Waits for a report that is as wanted.
@@ -234,8 +246,7 @@ fn a_dlna_tv_plays_a_file_as_it_is() {
     room.cast.load(1, share.source("Film & \"more\" <1>".into(), None), 20., true);
     plays_and_obeys(&room, 20.);
     let screen = room.tv.screen().clone();
-    let url = screen.url.as_ref().unwrap();
-    assert!(url.contains("/video/") && !url.contains("/hdr10/"), "{screen:#?}");
+    assert!(screen.url.as_ref().unwrap().contains("/video/"), "{screen:#?}");
     assert!(screen.subtitles.len() == 1 && screen.has("fetch 200 /subtitles/") == 1, "{screen:#?}");
     let tv = room.tv.clone();
     drop(room);
@@ -263,6 +274,7 @@ fn a_tv_by_hisense_jumps_and_shows_subtitles() {
     (tv.screen().vidaa, tv.screen().slow) = (true, Duration::from_secs(2));
     let room = Room::new(tv, false);
     let mut source = share.source("Film".into(), None);
+    source.hdr = room.device.hdr();
     // It only shows subtitles that are in the picture.
     room.cast.load(1, source.clone(), 20., true);
     plays_and_obeys(&room, 20.);
@@ -272,7 +284,7 @@ fn a_tv_by_hisense_jumps_and_shows_subtitles() {
     assert_eq!(screen.has("SetAVTransportURI"), 1, "a jump does not load it again: {screen:#?}");
     // Without them it gets the file, and goes on where it was.
     source.shown = None;
-    room.cast.load(2, source, 45., true);
+    room.cast.load(2, source.clone(), 45., true);
     let end = Instant::now() + Duration::from_secs(8);
     let mut last = None;
     while Instant::now() < end {
@@ -285,8 +297,80 @@ fn a_tv_by_hisense_jumps_and_shows_subtitles() {
     }
     assert_eq!(last.unwrap().phase, Phase::Playing);
     let screen = room.tv.screen().clone();
-    // It shows HDR10+ and Dolby Vision in grey.
-    assert!(screen.url.as_ref().unwrap().contains("/hdr10/") && screen.time() > 44., "{screen:#?}");
+    assert!(screen.url.as_ref().unwrap().contains("/only-hdr10/video/") && screen.time() > 44., "{screen:#?}");
+    // Other subtitles get no new number from the app, which is told all the same what the TV gets.
+    for (shown, folder) in [(Some(1), "/live/"), (None, "/video/")] {
+        room.cast.load(2, Source { shown, ..source.clone() }, 45., true);
+        room.tv.wait(folder, |screen| screen.url.as_ref().unwrap().contains(folder));
+    }
+    let gets_file = |converted: &[(u64, bool)]| converted == [(1, true), (2, false), (2, true), (2, false)];
+    let end = Instant::now() + Duration::from_secs(5);
+    while !gets_file(&room.converted.lock().unwrap()) {
+        assert!(Instant::now() < end, "{:?}", room.converted.lock().unwrap());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn a_tv_gets_the_hdr_that_is_chosen() {
+    let hdr = "-vf setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc";
+    let clip = Clip::new("hdr.mkv", &format!("{H264} {hdr}"));
+    let media = Media {
+        path: clip.0.clone(),
+        duration: LENGTH,
+        container: "mkv".into(),
+        video_codec: Some("hevc".into()),
+        transfer: "pq".into(),
+        width: 3840,
+        height: 1744,
+        ..Media::default()
+    };
+    let subtitle =
+        Subtitle { file: Some(clip.0.with_file_name("a.srt")), codec: "subrip".into(), ..Subtitle::default() };
+    let offer = Offer { subtitles: vec![subtitle], subtitle: Some(0), ..Offer::default() };
+    let share = Share::start_at(media, offer, SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let (shown, lower) = (share.source("Film".into(), None), share.source("Film".into(), Some(1080)));
+    let mut source = Source { shown: None, ..shown.clone() };
+
+    let device = |chromecast, vidaa| {
+        let tv = if chromecast { tv::chromecast() } else { tv::dlna("video/x-matroska video/mpeg") };
+        tv.screen().vidaa = vidaa;
+        let (_, devices) = if chromecast { find(Some(&tv), None) } else { find(None, Some(&tv)) };
+        devices[0].clone()
+    };
+    let (chromecast, usual, hisense) = (device(true, false), device(false, false), device(false, true));
+    // Hisense shows both additions in grey, and gets no HDR with subtitles, as they are in the picture there.
+    assert_eq!((usual.hdr(), chromecast.hdr()), (Hdr::default(), Hdr::default()));
+    assert_eq!(hisense.hdr(), Hdr { on: true, hdr10_plus: false, dolby_vision: false });
+    let choices =
+        [&source, &shown, &lower].map(|source| [&usual, &hisense, &chromecast].map(|tv| tv.takes_hdr(source)));
+    assert_eq!(
+        choices,
+        [[Some(true), Some(true), None], [Some(true), Some(false), None], [Some(false), Some(false), None]]
+    );
+    assert_eq!(usual.takes_hdr(&Source { is_hdr: false, ..source.clone() }), None);
+
+    let room = Room::new(tv::dlna("video/x-matroska video/mpeg"), false);
+    let address = |number, source: &Source| {
+        room.cast.load(number, source.clone(), 10., true);
+        room.wait_for(number, Phase::Playing, 10.);
+        room.tv.screen().url.clone().unwrap()
+    };
+    let as_it_is = address(1, &source);
+    assert!(as_it_is.contains("/video/") && as_it_is.ends_with(&source.file.as_ref().unwrap().0), "{as_it_is}");
+    source.hdr.dolby_vision = false;
+    let url = address(2, &source);
+    assert!(url.contains("/no-dolby-vision/video/"), "{url}");
+    source.hdr.on = false;
+    let url = address(3, &source);
+    assert!(url.contains("/live/") && url.contains("/1080/"), "{url}");
+    let converted: Vec<_> = room.converted.lock().unwrap().clone();
+    assert_eq!(converted, [(1, false), (2, false), (3, true)]);
+    // The app says so if there is no HDR because the TV does not accept the file.
+    room.tv.screen().refuses = "matroska".into();
+    source.hdr.on = true;
+    let url = address(4, &source);
+    assert!(url.contains("/live/") && room.converted.lock().unwrap().ends_with(&[(4, false), (4, true)]), "{url}");
 }
 
 #[test]

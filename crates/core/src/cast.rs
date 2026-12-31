@@ -16,6 +16,7 @@ use std::{
 };
 
 use anyhow::Result;
+use serde::{Deserialize, Serialize};
 
 pub use self::{
     discovery::Search,
@@ -23,6 +24,8 @@ pub use self::{
     follow::{Action, Follower, Here, Order},
     network::Network,
 };
+
+use crate::share::hdr::Hidden;
 
 const CANNOT_PLAY: &str = "the TV can't play this file";
 
@@ -53,8 +56,10 @@ pub struct Source {
     pub is_video: bool,
     /// The untouched file and its type, unless another quality or subtitles made of pictures are wanted.
     pub file: Option<(String, &'static str)>,
-    /// The same file with nothing better than HDR10, for TVs that show HDR10+ and Dolby Vision in grey.
-    pub plain: Option<String>,
+    /// Whether that file is in HDR. The converted version never is.
+    pub is_hdr: bool,
+    /// What the device is to get of that.
+    pub hdr: Hdr,
     /// Whether browsers can play that file, and so can Chromecasts.
     pub plays_in_browsers: bool,
     /// The folder of the converted version.
@@ -64,6 +69,51 @@ pub struct Source {
     pub subtitles: Vec<Text>,
     /// The index of those to show.
     pub shown: Option<usize>,
+}
+
+impl Source {
+    /// The file without what the device is not to get of it, if it is to get it at all.
+    pub fn allowed_file(&self) -> Option<(String, &'static str)> {
+        let Hdr { on, hdr10_plus, dolby_vision } = self.hdr;
+        let (path, kind) = self.file.as_ref().filter(|_| on || !self.is_hdr || self.stream.is_none())?;
+        let hidden = Hidden { hdr10_plus: !hdr10_plus, dolby_vision: !dolby_vision };
+        Some((format!("{}{path}", hidden.prefix()), kind))
+    }
+}
+
+/// What a device gets of a video in HDR.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Hdr {
+    /// If not, it gets the converted version.
+    pub on: bool,
+    /// If not, these are hidden from it. Most videos that have them have HDR10 as well.
+    pub hdr10_plus: bool,
+    pub dolby_vision: bool,
+}
+
+impl Default for Hdr {
+    fn default() -> Self {
+        Self { on: true, hdr10_plus: true, dolby_vision: true }
+    }
+}
+
+impl Device {
+    /// What it gets of a video in HDR as long as nobody has chosen something else.
+    pub fn hdr(&self) -> Hdr {
+        // One of these showed a film with either of them in grey, and with HDR10 alone as it should be.
+        let is_grey = matches!(&self.address, Address::Dlna(services) if services.is_vidaa);
+        Hdr { hdr10_plus: !is_grey, dolby_vision: !is_grey, ..Hdr::default() }
+    }
+
+    /// Whether it can get this source in HDR, rather than a converted version because of the quality, the subtitles or the sound. `None` if there is nothing to choose.
+    pub fn takes_hdr(&self, source: &Source) -> Option<bool> {
+        match &self.address {
+            Address::Dlna(services) if source.is_hdr => Some(source.file.is_some() && services.burnt(source).is_none()),
+            // Its player is a browser, which gets HDR converted.
+            _ => None,
+        }
+    }
 }
 
 /// Subtitles that a TV can load.
@@ -124,6 +174,8 @@ pub enum Report {
     Connected(Status),
     /// About the source that was loaded with this number.
     Status(u64, Status),
+    /// Whether the device gets a converted version of that source. Can change when it refuses the file, or with other subtitles.
+    Converted(u64, bool),
     /// The last report.
     Ended(End),
 }
@@ -333,6 +385,7 @@ fn follow(
                     };
                     log::info!("cast: offers {clips:?}");
                     receiver.load(&source, clip, &base, time, playing)?;
+                    report(Report::Converted(number, clip.form != Form::File));
                     loaded = Some(Loaded { number, source, clips, base, playing });
                 }
                 Command::Order(order) => {
@@ -353,6 +406,7 @@ fn follow(
             needs_smaller |= loaded.source.smaller.as_ref().is_some_and(|[large, _]| refused.url.contains(large));
             let Some(clip) = loaded.clips.first() else { return Ok(Some(End::Failed(CANNOT_PLAY.into()))) };
             receiver.load(&loaded.source, clip, &loaded.base, status.time, loaded.playing)?;
+            report(Report::Converted(loaded.number, clip.form != Form::File));
             continue;
         }
         if status.phase == Phase::Stopped {

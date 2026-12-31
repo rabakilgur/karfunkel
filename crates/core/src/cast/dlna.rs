@@ -45,7 +45,7 @@ pub struct Services {
     volume_limits: Option<Url>,
     formats: Option<Service>,
     /// Whether it is a TV with Hisense's VIDAA. Those take playlists without saying so, and never ask for subtitles.
-    is_vidaa: bool,
+    pub(super) is_vidaa: bool,
 }
 
 /// Asks a device for its name, its services and what it plays.
@@ -59,6 +59,12 @@ pub(super) fn describe(network: Network, url: &Url) -> Result<Device> {
 }
 
 impl Services {
+    /// The folder of the version with the wanted subtitles in the picture, if this device needs that.
+    pub(super) fn burnt<'a>(&self, source: &'a Source) -> Option<&'a String> {
+        let shown = source.shown.and_then(|index| source.subtitles.get(index));
+        shown.filter(|_| self.is_vidaa)?.burnt.as_ref()
+    }
+
     /// The types the device plays, such as `video/mp4`. Empty if it does not say.
     fn formats(&self, network: Network) -> Vec<String> {
         let Some(service) = &self.formats else { return Vec::new() };
@@ -307,12 +313,6 @@ impl Renderer {
         time > lowest
     }
 
-    /// The folder of the version with the wanted subtitles in the picture, if this device needs that.
-    fn burnt<'a>(&self, source: &'a Source) -> Option<&'a String> {
-        let shown = source.shown.and_then(|index| source.subtitles.get(index));
-        shown.filter(|_| self.services.is_vidaa)?.burnt.as_ref()
-    }
-
     /// Most devices count from where a converted version starts, but some read its timestamps, which are those of the file.
     fn in_the_file(&self, time: f64, at: Instant) -> f64 {
         let expected = self.status.time_at(at);
@@ -386,11 +386,10 @@ impl Receiver for Renderer {
             };
             [kind].iter().chain(others).copied().find(|kind| known(kind))
         };
-        let burnt = self.burnt(source);
-        let file = source.file.as_ref().and_then(|(path, kind)| {
+        let burnt = self.services.burnt(source);
+        let file = source.allowed_file().and_then(|(path, kind)| {
             // Without a converted version, it is worth a try.
-            let kind = named(kind).or(source.stream.is_none().then_some(*kind))?;
-            let path = source.plain.as_ref().filter(|_| self.services.is_vidaa).unwrap_or(path);
+            let kind = named(kind).or(source.stream.is_none().then_some(kind))?;
             Some(Clip { form: Form::File, url: format!("{base}{path}"), kind })
         });
         let folder = burnt.or(source.stream.as_ref()).map(|path| format!("{base}{path}"));
@@ -420,7 +419,7 @@ impl Receiver for Renderer {
         (self.starting, self.playing, self.played, self.tries, self.refusal) = (true, playing, false, 0, None);
         self.lowest = None;
         (self.status.phase, self.status.time, self.status.at) = (Phase::Loading, time, Instant::now());
-        let shown = source.shown.filter(|_| self.burnt(source).is_none());
+        let shown = source.shown.filter(|_| self.services.burnt(source).is_none());
         let shown = shown.and_then(|index| source.subtitles.get(index));
         let metadata = metadata(source, clip, &url, shown, base);
         self.current = Some((source.clone(), clip.clone(), base.to_owned()));
