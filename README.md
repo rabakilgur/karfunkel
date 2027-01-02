@@ -2,7 +2,20 @@
 
 A small video player for Windows 11, built on [mpv](https://mpv.io). It plays what mpv plays and needs no setup: the player, ffmpeg and the upscaling shaders are all in the download.
 
-![Karfunkel playing a video](docs/screenshot.png)
+![Karfunkel playing Sprite Fright, with a thumbnail and the chapter's name above the seek bar](docs/screenshot.webp)
+
+**[Try it in your browser](https://rabakilgur.github.io/karfunkel/)**, or [download it](https://github.com/rabakilgur/karfunkel/releases/latest).
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/frames.webp" alt="A strip of film frames above the seek bar"><br>Pull up from the seek bar to find a single frame</td>
+    <td width="50%"><img src="docs/subtitles.webp" alt="The subtitle menu over a playing film"><br>Everything about subtitles in one menu</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/start.webp" alt="The start screen with five videos, one of them offering to continue at 5:30"><br>Your last videos go on where you stopped</td>
+    <td width="50%"><img src="docs/tv.webp" alt="A film on the TV, and the remote control on a phone"><br>On the TV, with a phone as the remote control</td>
+  </tr>
+</table>
 
 ## Features
 
@@ -114,5 +127,7 @@ cargo run --release
 Karfunkel is free software under the [GNU General Public License, version 3 or later](LICENSE). Copyright (c) 2026 Robin Uhl.
 
 It stands on [mpv](https://mpv.io), [FFmpeg](https://ffmpeg.org), [GPUI](https://github.com/zed-industries/gpui), [hls.js](https://github.com/video-dev/hls.js), [rife.cpp](https://github.com/playeriv65/rife.cpp), [RIFE](https://github.com/hzwer/Practical-RIFE), [whisper.cpp](https://github.com/ggml-org/whisper.cpp), [Whisper](https://github.com/openai/whisper) and the authors of the upscaling shaders. The thumbnails follow [thumbfast](https://github.com/po5/thumbfast). Details and source links are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
+The pictures show films by [Blender Studio](https://studio.blender.org/films/): Sprite Fright, Spring, Wing It! and Coffee Run ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)) and Caminandes 3: Llamigos ([CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)).
 
 The name is an old German word for a glowing red gemstone.
