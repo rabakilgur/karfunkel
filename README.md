@@ -17,6 +17,10 @@ A small video player for Windows 11, built on [mpv](https://mpv.io). It plays wh
   </tr>
 </table>
 
+| TL;DR |
+| --- |
+| <ul><li>Fast playback with mpv, and a fast, good-looking native Windows UI in [GPUI](https://github.com/zed-industries/gpui)</li><li>File conversion with ffmpeg</li><li>Local AI for subtitles (Whisper), upscaling (Anime4K, FSRCNNX) and frame interpolation (RIFE)</li><li>Casting to Chromecast, DLNA TVs and browsers</li><li>Plenty of other features, listed below</li></ul> |
+
 ## Features
 
 - Plays practically every video and audio format
