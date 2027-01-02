@@ -45,3 +45,7 @@ The seek bar thumbnails follow the method and options of [thumbfast](https://git
 ## Rust crates
 
 Karfunkel contains the Rust standard library (MIT or Apache-2.0) and the crates in its dependency tree. `scripts/package.ps1` lists them with their licences in `licenses/rust-crates.txt` of the download and puts their licence texts in `licenses/rust/`.
+
+## Website
+
+The website in `website/` uses the typeface [Archivo](https://github.com/Omnibus-Type/Archivo) (OFL-1.1, [licence text](website/fonts/OFL.txt)) and [Fluent UI System Icons](https://github.com/microsoft/fluentui-system-icons) by Microsoft (MIT, [licence text](website/icons-LICENSE.txt)). Neither is in the download. The films are credited on the page and in the README.

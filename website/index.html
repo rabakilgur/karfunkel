@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Karfunkel, a video player for Windows 11</title>
+    <meta name="description" content="Karfunkel is a free video player for Windows 11, built on mpv. Try it right on the page.">
+    <meta name="color-scheme" content="dark">
+    <meta name="theme-color" content="#0d0b0a">
+    <meta property="og:title" content="Karfunkel">
+    <meta property="og:description" content="A free video player for Windows 11. Try it right on the page.">
+    <meta property="og:image" content="https://rabakilgur.github.io/karfunkel/media/card.jpg">
+    <meta property="og:url" content="https://rabakilgur.github.io/karfunkel/">
+    <link rel="icon" href="karfunkel.svg" type="image/svg+xml">
+    <link rel="preload" href="fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="stylesheet" href="player.css">
+    <link rel="stylesheet" href="site.css">
+  </head>
+  <body>
+    <header class="top">
+      <a class="mark" href="#top"><img src="karfunkel.svg" alt="" width="30" height="30">Karfunkel</a>
+      <nav aria-label="Main">
+        <a href="#frames">What it does</a>
+        <a href="#get">Download</a>
+        <a href="https://github.com/rabakilgur/karfunkel">GitHub</a>
+      </nav>
+    </header>
+
+    <main id="top">
+      <section class="hero">
+        <div class="say">
+          <h1>Turn off the lights.</h1>
+          <div class="lead">
+            <p>Karfunkel is a free video player for Windows&nbsp;11.</p>
+            <p class="actions">
+              <a class="button" data-download href="https://github.com/rabakilgur/karfunkel/releases/latest">Download</a>
+              <a href="https://github.com/rabakilgur/karfunkel">See the source on GitHub</a>
+            </p>
+          </div>
+        </div>
+        <div class="stage">
+          <canvas class="light" width="48" height="40" aria-hidden="true"></canvas>
+          <div class="kf" id="player" data-player>
+            <video controls playsinline preload="metadata" poster="media/sprite-fright.jpg" src="media/sprite-fright.mp4"></video>
+          </div>
+        </div>
+      </section>
+
+      <section class="try" aria-label="Things to try">
+        <p>
+          This one works. <a href="#player" data-try="sound">Turn on the sound</a>, then ask
+          <a href="#player" data-try="replay">what did they say?</a> and hear it again with subtitles.
+          Read along in <a href="#player" data-try="german">German</a>,
+          <a href="#player" data-try="strip">step through single frames</a>, bring out
+          <a href="#player" data-try="voice">the voices</a>, or
+          <a href="#player" data-try="pin">pin the window</a> and scroll on.
+          Look through <a href="#player" data-try="settings">all the settings</a>, or
+          <a href="#player" data-try="file">open a video of your own</a>. It never leaves your computer.
+        </p>
+      </section>
+
+      <section class="frames" id="frames">
+        <div class="text">
+          <h2>Find the one frame.</h2>
+          <p>Drag along the red line and pull up. The film opens into a strip of pictures, and your hand moves it slowly.</p>
+        </div>
+        <figure><img src="media/frames.webp" alt="Karfunkel with a strip of film frames above the seek bar, at 3 minutes and 36.7 seconds" width="2400" height="620" loading="lazy"></figure>
+      </section>
+
+      <section class="words">
+        <div class="text">
+          <h2>What did they say?</h2>
+          <p>Press H. Karfunkel goes back eight seconds and shows subtitles until you’ve caught up.</p>
+          <p>If a film has none, it writes them from what is said, on your own computer.</p>
+        </div>
+        <ul aria-label="The same line in five languages">
+          <li><button type="button" data-line="English">Could I interest you in some peppermint tea?</button></li>
+          <li lang="de"><button type="button" data-line="German">Könnte ich euch zu einem Pfefferminztee einladen?</button></li>
+          <li lang="it"><button type="button" data-line="Italian">Vi interessa un tè alla menta?</button></li>
+          <li lang="pt"><button type="button" data-line="Portuguese">São servidos de chá de hortelã?</button></li>
+          <li lang="es"><button type="button" data-line="Spanish">¿Les interesa un té de menta?</button></li>
+        </ul>
+      </section>
+
+      <section class="large">
+        <div class="compare" data-compare>
+          <img src="media/upscaling-off.webp" alt="A film of 640 pixels, enlarged the usual way: soft edges" width="1200" height="540" loading="lazy">
+          <img src="media/upscaling-on.webp" alt="The same picture with upscaling and sharpening: clear lines in the hair and the notebook" width="1200" height="540" loading="lazy">
+          <input type="range" min="0" max="100" value="38" aria-label="How much of the picture is upscaled">
+        </div>
+        <div class="text">
+          <h2>Small film, large screen.</h2>
+          <div>
+            <p>This picture is only 640 pixels wide. On the left it is enlarged as usual, on the right with upscaling and sharpening turned on.</p>
+            <p class="aside">There are many methods to choose from, such as Anime4K for drawn films and FSRCNNX or RAVU for everything else. <a href="#player" data-try="upscaling">See them all</a> in the player.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="motion">
+        <h2>Nothing stutters.</h2>
+        <figure>
+          <figcaption>24 frames a second, as it was filmed</figcaption>
+          <div><video src="media/motion.mp4" poster="media/motion.jpg" width="1920" height="1040" controls muted loop playsinline preload="none" aria-label="The same shot of a runner twice, one above the other. The lower one moves more smoothly."></video></div>
+          <figcaption>60 frames a second in Karfunkel</figcaption>
+        </figure>
+        <div class="text">
+          <p>With <a href="#player" data-try="motion">Smooth motion</a>, a neural network on your graphics card draws the frames that are missing in between, as many as your screen can show. <button type="button" class="link" data-slow aria-pressed="false">Watch it slowed down</button> to see them.</p>
+          <p>If that is too much for your graphics card, it can blend two frames instead. In fullscreen, Karfunkel can also switch your screen to the rhythm of the film.</p>
+        </div>
+      </section>
+
+      <section class="convert">
+        <div class="machine" role="img" aria-label="A strip of film runs into the red gemstone and leaves it as three strips, in MP4, WebM and MOV">
+          <div class="film in" style="--print: 'MKV  VP9  2160p'"><div class="reel"><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b></div></div>
+          <div class="out">
+            <div class="film" style="--print: 'MP4  H.265  1080p'"><div class="reel"><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b></div></div>
+            <div class="film" style="--print: 'WebM  AV1  1440p'"><div class="reel"><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b></div></div>
+            <div class="film" style="--print: 'MOV  H.264  720p'"><div class="reel"><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b></div></div>
+          </div>
+          <img src="karfunkel.svg" alt="" width="520" height="520" loading="lazy">
+        </div>
+        <h2>Any film, any format.</h2>
+        <div class="text">
+          <p>Pick another format, codec or size. Your graphics card does the work, and you can <a href="#player" data-try="convert">choose what comes out</a> while the film plays on.</p>
+          <p>It works live, too. If you cast a film that your TV can’t play, Karfunkel converts it while you watch.</p>
+        </div>
+      </section>
+
+      <section class="tv">
+        <div class="pair">
+          <img src="media/tv.webp" alt="The film on the TV, at 3 minutes and 42 seconds" width="2048" height="858" loading="lazy">
+          <img src="media/phone.webp" alt="The remote control on a phone, with subtitles, a playlist and playback buttons" width="780" height="1560" loading="lazy">
+        </div>
+        <div class="text">
+          <h2>Take it to the sofa.</h2>
+          <p>Send the film to your TV with Chromecast or DLNA. Your phone becomes the remote, without an app.</p>
+        </div>
+      </section>
+
+      <section class="more">
+        <h2>Also starring</h2>
+        <dl>
+          <div><dt>Plays</dt><dd>practically every video and audio format</dd></div>
+          <div><dt>Start screen</dt><dd>your last videos, where you stopped</dd></div>
+          <div><dt>Episodes</dt><dd>one button to skip the intro</dd></div>
+          <div><dt>Black bars</dt><dd>cropped, unless a scene uses them</dd></div>
+          <div><dt>Sound</dt><dd>an equalizer, and quiet scenes you can hear</dd></div>
+          <div><dt>Sharing</dt><dd>with any browser on your network</dd></div>
+          <div><dt>Settings</dt><dd>each with a short explanation</dd></div>
+        </dl>
+      </section>
+
+      <section class="get" id="get">
+        <img src="karfunkel.svg" alt="" width="520" height="520" loading="lazy">
+        <div class="text">
+          <h2>Yours, for free.</h2>
+          <p>For 64-bit Windows&nbsp;11. It installs for you alone and needs no administrator.</p>
+          <p class="actions">
+            <a class="button" data-download href="https://github.com/rabakilgur/karfunkel/releases/latest">Download</a>
+            <a href="https://github.com/rabakilgur/karfunkel#download-and-run">How to run it without installing</a>
+          </p>
+          <p class="small" data-size>The setup isn’t signed, so Windows may warn you about it.</p>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <p>Karfunkel is an old German word for a glowing red gemstone.</p>
+      <p>Free software under the <a href="https://github.com/rabakilgur/karfunkel/blob/main/LICENSE">GPL, version 3 or later</a>. It stands on <a href="https://mpv.io">mpv</a>, <a href="https://ffmpeg.org">FFmpeg</a> and <a href="https://github.com/zed-industries/gpui">GPUI</a>. <a href="https://github.com/rabakilgur/karfunkel#licence-and-credits">All credits</a>.</p>
+      <p>Films: <a href="https://studio.blender.org/films/sprite-fright/">Sprite Fright</a>, <a href="https://studio.blender.org/films/spring/">Spring</a>, <a href="https://studio.blender.org/films/wing-it/">Wing It!</a> and <a href="https://studio.blender.org/films/coffee-run/">Coffee Run</a> by Blender Studio, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>, shortened, the last one also with added frames.</p>
+      <p><a href="https://github.com/rabakilgur/karfunkel">Karfunkel on GitHub</a></p>
+    </footer>
+    <script type="module" src="site.js"></script>
+  </body>
+</html>

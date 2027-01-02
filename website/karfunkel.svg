@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- A trillion-cut ruby that points right like a play button. Light comes from the top left. -->
+  <defs>
+    <radialGradient id="glow" cx="116" cy="112" r="86" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ff7a63"/>
+      <stop offset=".45" stop-color="#f4213f"/>
+      <stop offset="1" stop-color="#bc0a32"/>
+    </radialGradient>
+    <clipPath id="stone">
+      <path d="M26 34Q28 12 50 18Q150 46 234 112Q252 128 234 144Q150 210 50 238Q28 244 26 222Q10 128 26 34Z"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#stone)">
+    <!-- top side -->
+    <path fill="#ff7b85" d="M0 0H50L152 52L76 76Z"/>
+    <path fill="#ff9aa1" d="M76 76L152 52L184 128Z"/>
+    <path fill="#f4475c" d="M184 128L152 52L256 128Z"/>
+    <!-- bottom side -->
+    <path fill="#a5082d" d="M256 128L152 204L184 128Z"/>
+    <path fill="#870424" d="M184 128L152 204L76 180Z"/>
+    <path fill="#6e021e" d="M76 180L152 204L50 256H0Z"/>
+    <!-- left side -->
+    <path fill="#a90a30" d="M0 256L14 128L76 180Z"/>
+    <path fill="#cc1238" d="M76 180L14 128L76 76Z"/>
+    <path fill="#ec2c48" d="M76 76L14 128L0 0Z"/>
+    <path fill="url(#glow)" d="M76 76L184 128L76 180Z"/>
+    <path fill="#fff" fill-opacity=".65" d="M83 87Q108 96 130 111Q104 103 83 87Z"/>
+  </g>
+  <path fill="none" stroke="#7d0322" stroke-width="5" d="M26 34Q28 12 50 18Q150 46 234 112Q252 128 234 144Q150 210 50 238Q28 244 26 222Q10 128 26 34Z"/>
+</svg>
