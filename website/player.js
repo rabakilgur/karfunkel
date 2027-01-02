@@ -38,9 +38,9 @@ const CONTAINERS = {
 };
 const ASPECTS = { Automatic: 0, "16:9": 16 / 9, "4:3": 4 / 3, "2.39:1": 2.39, "1:1": 1 };
 const SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
-const HIDE_AFTER = 2500;
 const PITCH = 144;
-const EASE = "cubic-bezier(.16,1,.3,1)";
+// How pages of a menu come in, and everything else that fades (src/widgets/fade.rs): fast at first, then settling.
+const TURN = "cubic-bezier(.215,1,.36,1)", EASE = "cubic-bezier(.333,1,.667,1)";
 
 const calm = matchMedia("(prefers-reduced-motion: reduce)");
 const clamp = (value, least, most) => Math.min(Math.max(value, least), most);
@@ -185,6 +185,8 @@ export function mount(root) {
   const frames = {
     probe: el("video", { preload: "auto", playsinline: true, muted: true }), cache: new Map(), wanted: null, busy: false,
     load(src) { this.cache.clear(); this.wanted = null; this.src = src; this.busy = false; this.probe.removeAttribute("src"); },
+    // Opens the file, so that the first picture doesn't have to wait for it.
+    warm() { if (this.src && !this.probe.getAttribute("src")) { this.probe.muted = true; this.probe.src = this.src; } },
     // `show` gets the picture, unless something else is wanted by then.
     want(time, show) { this.wanted = { time, show }; this.next(); },
     async next() {
@@ -194,7 +196,7 @@ export function mount(root) {
       this.wanted = null;
       this.busy = true;
       const src = this.src;
-      if (!this.probe.getAttribute("src")) { this.probe.muted = true; this.probe.src = src; }
+      this.warm();
       await seekTo(this.probe, clamp(job.time, 0.01, Math.max(length() - 0.05, 0.01)));
       if (src === this.src && this.probe.readyState >= 2) job.show(this.probe);
       this.busy = false;
@@ -489,6 +491,7 @@ export function mount(root) {
         el("button", { type: "button", class: "kf-over", text: "Start over", click: () => { openClip(clip); root.focus({ preventScroll: true }); } }),
         el("b", { text: clip.title }));
     });
+    if (!calm.matches) for (const each of cards) each.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 250 });
     start.replaceChildren(el("div", { class: "kf-open" }, open, el("span", { text: "or drop a video here" })), el("div", { class: "kf-recents" }, ...cards), gear);
   }
 
@@ -533,17 +536,31 @@ export function mount(root) {
   const disc = (path) => svgOf("-1 -1 2 2", 76, path, "kf-shape");
   function pulse(pauses) {
     if (calm.matches) return;
+    arrow = null;
     flash.className = "kf-flash";
     flash.innerHTML = disc(playPause(pauses ? 1 : 0));
     flash.animate(FLASH, { duration: 600 });
   }
-  let series = { at: 0, sum: 0 };
+  let series = { at: 0, sum: 0 }, arrow = null;
+  // Whether a key is down, and whether it already repeats. The icon stays for as long.
+  let held = false, repeats = false;
   // `seconds` is how far it went, or only a direction for a chapter.
   function jump(seconds, chapter) {
-    const goesOn = performance.now() - series.at < 1000 && series.sum * seconds > 0;
-    series = { at: performance.now(), sum: (goesOn ? series.sum : 0) + seconds };
+    const now = performance.now();
+    const goesOn = now - series.at < 1000 && series.sum * seconds > 0;
+    series = { at: now, sum: (goesOn ? series.sum : 0) + seconds };
     if (calm.matches) return;
     const side = Math.sign(seconds);
+    const label = () => {
+      const text = flash.querySelector("b") ?? flash.appendChild(el("b"));
+      text.textContent = `${side > 0 ? "+" : "−"}${Math.round(Math.abs(series.sum) * 10) / 10}s`;
+      text.style.fontSize = "";
+      text.style.fontSize = `${Math.min(17.5, (17.5 * 40) / text.offsetWidth)}px`;
+    };
+    const done = arrow?.side === side ? arrow.growing.currentTime / 600 : 1;
+    if (repeats && done < 1) return chapter || label();
+    // Pressed again, it grows anew without disappearing first, and the round arrow gets another push.
+    const turns = 1 + (done < 1 ? arrow.turns * Math.max(1 - (now - arrow.at) / 400, 0) ** 3 : 0);
     flash.className = `kf-flash ${side > 0 ? "is-right" : "is-left"}`;
     flash.innerHTML = disc(chapter ? ARROWS : ROUND_ARROW);
     const shape = flash.firstChild;
@@ -551,19 +568,12 @@ export function mount(root) {
     shape.style.transform = `scaleX(${side})`;
     if (chapter) shape.animate(moves((left) => `translateX(${-13.3 * left}px)`), { duration: 600 });
     else {
-      shape.animate(moves((left) => `rotate(${-360 * left}deg)`), { duration: 400 });
-      const label = flash.appendChild(el("b", { text: `${side > 0 ? "+" : "−"}${Math.round(Math.abs(series.sum) * 10) / 10}s` }));
-      label.style.fontSize = `${Math.min(17.5, (17.5 * 40) / label.offsetWidth)}px`;
+      shape.animate(moves((left) => `rotate(${-360 * turns * left}deg)`), { duration: 400 });
+      label();
     }
-    flash.animate(FLASH, { duration: 600 });
-  }
-
-  // The bars stay until the visitor has used the window once, so that it is clear what it is.
-  let hideTimer, used = false;
-  function showBars(after = HIDE_AFTER) {
-    root.classList.add("has-bars");
-    clearTimeout(hideTimer);
-    if (used) hideTimer = setTimeout(() => { if (!video.paused && !menu.page && !dragging && strip.hidden) root.classList.remove("has-bars"); }, after);
+    arrow?.growing.cancel();
+    arrow = { side, turns, at: now, growing: flash.animate(FLASH, { duration: 600 }) };
+    arrow.growing.currentTime = 120 * Math.min((1 - done) / 0.5, 1);
   }
 
   // ---------- seek bar, hover card and the strip of frames ----------
@@ -584,15 +594,23 @@ export function mount(root) {
     if (video.paused) draw();
     if (!strip.hidden || state.idle || event.pointerType === "touch" && !dragging) return hideCard();
     const time = placeAt(event);
+    // It starts without the picture of the last time.
+    if (card.hidden && !card.getAnimations().length) card.firstChild.hidden = true;
     card.hidden = false;
     const chapter = state.clip.chapters.findLast(([from]) => from <= time);
     card.children[1].textContent = timeText(time);
     card.children[2].textContent = chapter?.[1] ?? "";
-    const box = root.getBoundingClientRect();
-    const half = card.offsetWidth / 2;
-    card.style.setProperty("--x", `${clamp(event.clientX - box.left, half + 8, box.width - half - 8) - half}px`);
-    if (video.videoWidth) frames.want(time, (source) => paint(card.firstChild, source, Math.min(132, 176 / (source.videoWidth / source.videoHeight))));
-    else card.firstChild.hidden = true;
+    const placeCard = () => {
+      const box = root.getBoundingClientRect();
+      const half = card.offsetWidth / 2;
+      card.style.setProperty("--x", `${clamp(event.clientX - box.left, half + 8, box.width - half - 8) - half}px`);
+    };
+    placeCard();
+    if (video.videoWidth) frames.want(time, (source) => {
+      if (card.hidden) return;
+      paint(card.firstChild, source, Math.min(132, 176 / (source.videoWidth / source.videoHeight)));
+      if (card.firstChild.hidden) { card.firstChild.hidden = false; placeCard(); }
+    });
   }
   const hideCard = () => { card.hidden = true; hovered = 0; if (video.paused) draw(); };
 
@@ -608,7 +626,6 @@ export function mount(root) {
   seek.addEventListener("pointerdown", (event) => {
     if (event.button) return;
     seek.setPointerCapture(event.pointerId);
-    used = true;
     dragging = { y: event.clientY, x: event.clientX, plays: !video.paused };
     video.pause();
     root.classList.add("is-seeking");
@@ -640,13 +657,12 @@ export function mount(root) {
     strip.time = strip.before = video.currentTime;
     strip.hidden = false;
     frames.more = nextFrame;
-    if (!calm.matches) strip.animate([{ opacity: 0, transform: "translateY(12px)" }, { opacity: 1, transform: "none" }], { duration: 150, easing: EASE });
     drawStrip();
-    showBars();
     report("strip");
   }
   function closeStrip(back) {
     if (strip.hidden) return;
+    cancelAnimationFrame(strip.sliding);
     strip.hidden = true;
     frames.more = null;
     if (back) scrub(strip.before);
@@ -655,6 +671,18 @@ export function mount(root) {
     strip.time = clamp(strip.time + seconds, 0, length());
     scrub(strip.time);
     drawStrip();
+  }
+  // A click goes there at once, and the pictures slide after it.
+  function slideStrip(seconds) {
+    const [from, begun] = [strip.time, performance.now()];
+    const to = clamp(from + seconds, 0, length());
+    scrub(to);
+    (function slide() {
+      const left = calm.matches ? 0 : Math.max(1 - (performance.now() - begun) / 250, 0) ** 3;
+      strip.time = to + (from - to) * left;
+      drawStrip();
+      if (left) strip.sliding = requestAnimationFrame(slide);
+    })();
   }
   const around = () => {
     const half = strip.clientWidth / 2;
@@ -692,6 +720,7 @@ export function mount(root) {
   strip.addEventListener("pointerdown", (event) => {
     if (event.target.closest("button")) return;
     strip.setPointerCapture(event.pointerId);
+    cancelAnimationFrame(strip.sliding);
     strip.drag = { from: event.clientX, x: event.clientX };
   });
   strip.addEventListener("pointermove", (event) => {
@@ -702,7 +731,7 @@ export function mount(root) {
   strip.addEventListener("pointerup", (event) => {
     if (strip.drag && Math.abs(event.clientX - strip.drag.from) < 4) {
       const box = strip.getBoundingClientRect();
-      moveStrip((event.clientX - box.left - box.width / 2) * strip.step / PITCH);
+      slideStrip((event.clientX - box.left - box.width / 2) * strip.step / PITCH);
     }
     strip.drag = null;
   });
@@ -743,6 +772,19 @@ export function mount(root) {
   // ---------- what menus and windows consist of ----------
   const mark = (name, size = 16) => el("span", { class: "kf-mark", html: name ? icon(name, size) : "" });
   const knob = () => el("span", { class: "kf-switch" });
+  // A page is made anew after every change, but its switches still move there from where they were.
+  function renew(holder, rebuild) {
+    const switches = () => [...holder.querySelectorAll('[role="switch"]')];
+    const was = new Map(switches().map((each) => [each.textContent, each.getAttribute("aria-checked")]));
+    rebuild();
+    for (const each of switches()) {
+      const [before, now] = [was.get(each.textContent), each.getAttribute("aria-checked")];
+      if (!before || before === now) continue;
+      each.setAttribute("aria-checked", before);
+      getComputedStyle(each.lastChild, "::before").transform; // Without this, the browser would never see the old place.
+      each.setAttribute("aria-checked", now);
+    }
+  }
   const row = (name, text, value, click, extra = {}) =>
     el("button", { type: "button", class: "kf-row", click, "data-tip": extra.tip, role: extra.role, "aria-checked": extra.checked },
       mark(name, extra.size), el("span", { text }), extra.lock ? mark("lock", 12) : undefined, value && el("em", { text: value }), extra.more && el("span", { class: "kf-more", html: icon("forward", 10) }));
@@ -1072,15 +1114,11 @@ export function mount(root) {
       this.body = el("div", { class: `kf-body is-${name}` });
       this.panel = el("section", { class: "kf-panel kf-sheet", role: "dialog", "aria-label": sheets[name].title }, el("header", {}, el("b", { text: sheets[name].title }), closing), this.body);
       backdrop.replaceChildren(this.panel);
+      getComputedStyle(this.panel).opacity; // Without this, it would be there at once.
       backdrop.hidden = false;
       for (const part of [bar, start]) part.inert = true;
       this.refresh();
-      if (!calm.matches) {
-        backdrop.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 150 });
-        this.panel.animate([{ transform: "translateY(10px)" }, { transform: "none" }], { duration: 150, easing: EASE });
-      }
       closing.focus({ preventScroll: true });
-      showBars();
       report(name);
     },
     close() {
@@ -1090,7 +1128,6 @@ export function mount(root) {
       for (const part of [bar, start]) part.inert = false;
       this.name = null;
       (root.contains(this.from) && this.from.checkVisibility?.() ? this.from : root).focus({ preventScroll: true });
-      showBars();
     },
     // `fresh` is for another page, which begins at its top.
     refresh(fresh) {
@@ -1098,7 +1135,8 @@ export function mount(root) {
       const [focused, top] = [items().indexOf(document.activeElement), this.page?.scrollTop ?? 0];
       const parts = sheets[this.name].body();
       const page = this.page = parts.at(-1);
-      this.body.replaceChildren(...parts, scrollBar(page));
+      const rebuild = () => this.body.replaceChildren(...parts, scrollBar(page));
+      if (fresh) rebuild(); else renew(this.body, rebuild);
       if (fresh && !calm.matches) page.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 150 });
       page.scrollTop = fresh ? 0 : top;
       const selected = this.body.querySelector('[aria-selected="true"]');
@@ -1149,7 +1187,7 @@ export function mount(root) {
       popover.hidden = false;
       anchor?.setAttribute("aria-expanded", "true");
       popover.style.maxHeight = "";
-      this.fill();
+      this.fill(0, true);
       if (point) {
         const [x, y] = [clamp(point.clientX - box.left, 4, box.width - 284), clamp(point.clientY - box.top, 36, Math.max(box.height - popover.offsetHeight - 4, 36))];
         Object.assign(popover.style, { left: `${x}px`, top: `${y}px`, right: "auto", bottom: "auto" });
@@ -1158,9 +1196,7 @@ export function mount(root) {
         const right = box.right - anchor.getBoundingClientRect().right;
         Object.assign(popover.style, { left: "auto", top: "auto", right: `${Math.max(right, 8)}px`, bottom: state.idle ? "44px" : "62px" });
       }
-      if (!calm.matches) popover.animate([{ opacity: 0, transform: "translateY(8px)" }, { opacity: 1, transform: "none" }], { duration: 150, easing: EASE });
       popover.querySelector("button, input")?.focus({ preventScroll: true });
-      showBars();
       report("menu");
     },
     push(page) { this.stack.push(page); this.page = page; this.fill(1); },
@@ -1171,29 +1207,26 @@ export function mount(root) {
       this.anchor?.setAttribute("aria-expanded", "false");
       if (refocus) (this.anchor ?? root).focus({ preventScroll: true });
       this.page = this.anchor = null;
-      showBars();
     },
     refresh() {
       if (!this.page) return;
       const items = () => [...popover.querySelectorAll("button, input")];
-      const [focused, top] = [items().indexOf(document.activeElement), popover.firstChild.scrollTop];
-      this.fill();
-      popover.firstChild.scrollTop = top;
+      const [focused, top] = [items().indexOf(document.activeElement), this.body.scrollTop];
+      renew(popover, () => this.fill());
+      this.body.scrollTop = top;
       items()[Math.min(focused, items().length - 1)]?.focus({ preventScroll: true });
       draw();
     },
-    fill(slide) {
+    fill(slide = 0, opens = false) {
       const before = popover.offsetHeight;
-      const body = el("div", { class: "kf-page" }, ...pages[this.page]().filter(Boolean));
-      if (this.stack.length > 1) body.prepend(backRow(titles[this.page], () => this.back()));
-      popover.replaceChildren(body, scrollBar(body));
-      if (!slide) return;
-      popover.querySelector("button, input")?.focus({ preventScroll: true });
-      if (calm.matches) return;
-      const options = { duration: 150, easing: EASE };
-      body.animate([{ opacity: 0, transform: `translateX(${slide * 16}px)` }, { opacity: 1, transform: "none" }], options);
-      const grown = popover.offsetHeight - before;
-      if (grown > 0) popover.animate([{ clipPath: `inset(${grown}px 0 0 round 8px)` }, { clipPath: "inset(0 round 8px)" }], options);
+      const body = this.body = el("div", { class: "kf-page" }, ...pages[this.page]().filter(Boolean));
+      const back = this.stack.length > 1 ? [backRow(titles[this.page], () => this.back())] : [];
+      popover.replaceChildren(...back, el("div", { class: "kf-room" }, body, scrollBar(body)));
+      if (slide) popover.querySelector("button, input")?.focus({ preventScroll: true });
+      if (calm.matches || opens) return;
+      if (slide) body.animate([{ opacity: 0, transform: `translateX(${slide * 16}px)` }, { opacity: 1, transform: "none" }], { duration: 150, easing: TURN });
+      const after = popover.offsetHeight;
+      if (after !== before) popover.animate([{ height: `${before}px` }, { height: `${after}px` }], { duration: 150, easing: EASE });
     },
   };
   popover.addEventListener("keydown", (event) => {
@@ -1265,23 +1298,18 @@ export function mount(root) {
   // ---------- mouse, touch and keys ----------
   let clickTimer;
   screen.addEventListener("click", (event) => {
-    used = true;
     if (menu.page) return menu.close();
     if (state.idle) return;
-    if (event.pointerType === "touch" && !root.classList.contains("has-bars")) return showBars();
     if (clickTimer) { clearTimeout(clickTimer); clickTimer = null; return toggleFullscreen(); }
     clickTimer = setTimeout(() => { clickTimer = null; toggle(); }, 200);
   });
   root.addEventListener("contextmenu", (event) => {
     if (event.target.closest(".kf-popover, .kf-backdrop")) return;
     event.preventDefault();
-    used = true;
     menu.open("main", null, event);
   });
-  root.addEventListener("pointermove", (event) => { if (event.pointerType !== "touch") { used = true; showBars(); } });
-  root.addEventListener("pointerleave", () => showBars(600));
-  root.addEventListener("pointerdown", (event) => { if (menu.page && !event.target.closest(".kf-popover, .kf-button, .kf-screen")) menu.close(); });
-  root.addEventListener("focusin", () => showBars());
+  root.addEventListener("pointerenter", () => frames.warm());
+  root.addEventListener("pointerdown", (event) => { if (menu.page && !event.target.closest(".kf-popover, .kf-screen") && !menu.anchor?.contains(event.target)) menu.close(); });
   // A click leaves the keys with the window, as in the app, and not with the button.
   root.addEventListener("mousedown", (event) => {
     if (!event.target.closest(".kf-controls button, .kf-title button, .kf-seek, .kf-strip, .kf-screen")) return;
@@ -1331,8 +1359,6 @@ export function mount(root) {
     ContextMenu: () => menu.open("main", menuButtons.main), "Shift+F10": () => menu.open("main", menuButtons.main),
   };
   function press(key) {
-    used = true;
-    showBars();
     const action = keys[key];
     if (!action || ((state.idle || sheet.name) && key !== "Escape")) return false;
     return action() !== false;
@@ -1341,21 +1367,23 @@ export function mount(root) {
     if (event.ctrlKey || event.altKey || event.metaKey || event.target.type === "range") return;
     if (event.target.closest("button") && (event.key === " " || event.key === "Enter")) return;
     const named = event.key.length > 1;
+    [held, repeats] = [true, event.repeat];
     if (press(event.shiftKey && named ? `Shift+${event.key}` : event.key)) event.preventDefault();
   });
+
+  for (const name of ["keyup", "blur"]) addEventListener(name, () => { held = repeats = false; });
 
   // ---------- what the video reports ----------
   video.addEventListener("loadedmetadata", () => { state.clip.seen = video.duration; drawChapters(); applyPicture(); draw(); });
   for (const name of ["play", "pause", "volumechange", "ratechange"]) video.addEventListener(name, draw);
   for (const name of ["play", "pause"]) video.addEventListener(name, () => { if (chosen.pinWhilePlaying) place(); });
-  video.addEventListener("play", () => { closeStrip(); showBars(); });
+  video.addEventListener("play", () => closeStrip());
   video.addEventListener("waiting", () => { buffering.hidden = video.seeking || video.readyState > 2; });
   for (const name of ["playing", "seeked", "canplay", "pause"]) video.addEventListener(name, () => { buffering.hidden = true; });
   video.addEventListener("error", () => { if (video.getAttribute("src")) tell(state.clip.own ? "Your browser can't play this file. The real Karfunkel plays almost everything." : "The film couldn't be loaded. Check your connection.", "warning"); });
   video.addEventListener("ended", () => {
     if (state.repeat === "File") { video.currentTime = 0; return video.play(); }
     if (list[list.indexOf(state.clip) + 1]) return step(1);
-    showBars();
     draw();
   });
   setInterval(drawStats, 1000);
@@ -1364,13 +1392,14 @@ export function mount(root) {
       if (state.to !== null && state.from !== null && video.currentTime >= state.to) video.currentTime = state.from;
       draw();
     }
+    if (held && arrow?.growing.currentTime > 300) arrow.growing.currentTime = 300;
     requestAnimationFrame(tick);
   })();
 
   // On a phone the window is small, so the film fills it.
   state.fill = matchMedia("(max-width: 640px)").matches;
-  openClip(list[0], 0, false);
-  showBars();
+  // The page begins at the picture of the poster.
+  openClip(list[0], 10, false);
   if (!calm.matches) video.play().catch(() => {});
 
   return {

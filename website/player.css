@@ -15,7 +15,9 @@
   --kf-on-accent: #141416;
   --kf-accent: #e5484d;
   --kf-close: #c42b1c;
-  --kf-ease: cubic-bezier(.16, 1, .3, 1);
+  /* Everything that fades: fast at first, then settling (src/widgets/fade.rs). And the spring of switches and the volume, which takes a quarter of a second. */
+  --kf-ease: cubic-bezier(.333, 1, .667, 1);
+  --kf-spring: cubic-bezier(.256, .265, .107, 1);
   position: relative;
   overflow: clip;
   isolation: isolate;
@@ -31,7 +33,7 @@
 }
 .kf:focus { outline: none; }
 .kf:focus-visible { outline: 2px solid var(--kf-text); outline-offset: 3px; }
-.kf [hidden] { display: none !important; }
+.kf [hidden]:not(.kf-card, .kf-popover, .kf-strip, .kf-backdrop) { display: none !important; }
 .kf svg { display: block; fill: currentColor; }
 .kf-icon { display: block; flex: none; width: var(--s); height: var(--s); }
 .kf-icon svg { overflow: visible; }
@@ -42,26 +44,38 @@
 .kf a { color: inherit; text-decoration: none; }
 .kf em, .kf i { font-style: normal; }
 .kf em { color: var(--kf-muted); white-space: nowrap; }
-.kf video { position: absolute; top: 50%; left: 50%; width: 100%; height: 100%; max-width: none; transform: translate(-50%, -50%); object-fit: fill; }
+.kf video { position: absolute; top: 50%; left: 50%; width: 100%; height: 100%; max-width: none; transform: translate(-50%, -50%); object-fit: fill;
+  /* Changes nothing but the way the picture takes. Graphics cards may brighten or sharpen a plain video on a way of their own, which ends as soon as something blurred lies on it: then the whole film would turn grey with every preview and menu. */
+  filter: brightness(1.0001); }
 .kf-filters { position: absolute; }
 
 .kf-screen { position: absolute; inset: 0; container-type: size; }
 .kf-panel { background: var(--kf-panel); border: 1px solid var(--kf-border); border-radius: 8px; box-shadow: 0 6px 20px #00000059; -webkit-backdrop-filter: blur(var(--kf-blur, 24px)); backdrop-filter: blur(var(--kf-blur, 24px)); }
 .is-idle .kf-panel { background: var(--kf-solid); }
 
+/* What floats fades in and out as in the app, so it can't vanish with its display. It fades by itself and not with its parent, as the blur would then only begin once that is done. */
+.kf-card { transition: opacity 150ms var(--kf-ease); }
+.kf-popover, .kf-strip, .kf-strip > *, .kf-backdrop, .kf-sheet { transition: opacity 150ms var(--kf-ease), transform 150ms var(--kf-ease), background-color 150ms var(--kf-ease); }
+/* Only on the way out: what isn't visible yet can't take the focus. */
+:is(.kf-card, .kf-popover, .kf-strip, .kf-backdrop)[hidden] { visibility: hidden; pointer-events: none; transition: opacity 150ms var(--kf-ease), transform 150ms var(--kf-ease), background-color 150ms var(--kf-ease), visibility 150ms; }
+:is(.kf-card, .kf-popover)[hidden], .kf-strip[hidden] > *, .kf-backdrop[hidden] > .kf-sheet { opacity: 0; }
+.kf-strip[hidden] { transform: translateY(12px); }
+.kf-backdrop[hidden] { background-color: #0000; }
+.kf-backdrop[hidden] > .kf-sheet { transform: translateY(10px); }
+
 /* Subtitles, as mpv draws them: white with a black outline. */
 .kf-subtitles {
   position: absolute; inset: auto 5% 0; text-align: center; white-space: pre-line; pointer-events: none;
   font-size: calc(max(15px, 3.97cqh) * var(--size, 1)); line-height: 1.3;
   -webkit-text-stroke: calc(.112em * var(--outline, 1)) #000; paint-order: stroke fill; color: #fff;
-  transform: translateY(calc(-1 * (4.72cqh + var(--covered, 0px) + (89cqh - var(--covered, 0px) * 1.6) * var(--up, 0)))); transition: transform 150ms var(--kf-ease);
+  transform: translateY(calc(-1 * (4.72cqh + var(--covered) + (89cqh - var(--covered) * 1.6) * var(--up, 0))));
+  --covered: 58px;
 }
-.has-bars .kf-subtitles { --covered: 58px; }
 .kf:has(.kf-strip:not([hidden])) .kf-subtitles { --covered: 138px; }
 .kf:has(> .kf-backdrop:not([hidden])) .kf-subtitles { --covered: 0px; }
 .kf-subtitles.is-boxed span { padding: .1em .35em; background: #000000b3; -webkit-box-decoration-break: clone; box-decoration-break: clone; -webkit-text-stroke-width: 0; }
-.kf-osd { position: absolute; top: 36px; left: 12px; font-size: 17px; line-height: 22px; -webkit-text-stroke: 2.5px #000; paint-order: stroke fill; opacity: 0; pointer-events: none; transition: opacity 250ms linear; }
-.kf-osd.is-shown { opacity: 1; transition-duration: 0ms; }
+.kf-osd { position: absolute; top: 36px; left: 12px; font-size: 17px; line-height: 22px; -webkit-text-stroke: 2.5px #000; paint-order: stroke fill; opacity: 0; pointer-events: none; }
+.kf-osd.is-shown { opacity: 1; }
 .kf-stats { position: absolute; top: 64px; left: 16px; font: inherit; font-size: 12px; line-height: 17px; -webkit-text-stroke: 2px #000; paint-order: stroke fill; pointer-events: none; }
 .kf-buffering { position: absolute; top: 50%; left: 50%; padding: 8px 14px; transform: translate(-50%, -50%); }
 .kf-flash { position: absolute; top: calc(50% - 38px); left: calc(50% - 38px); width: 76px; height: 76px; display: grid; place-items: center; border-radius: 50%; background: #0009; color: #fff; opacity: 0; pointer-events: none; }
@@ -70,12 +84,11 @@
 .kf-flash.is-left { left: max(15%, 58px); margin-left: -38px; }
 .kf-flash b { font-weight: 600; font-size: 17.5px; white-space: nowrap; }
 
-/* Title bar and controls fade in quickly and out a little slower. */
-.kf-shade { position: absolute; inset: 0; pointer-events: none; background: linear-gradient(#000000b3, #0000 96px), linear-gradient(#0000 calc(100% - 148px), #000c); }
-.kf-title, .kf-bar, .kf-shade { opacity: 0; transition: opacity 250ms linear; }
-.has-bars > .kf-title, .has-bars > .kf-bar, .has-bars > .kf-shade, .is-idle > .kf-title { opacity: 1; transition-duration: 150ms; }
-.kf:not(.has-bars, .is-idle, :has(> .kf-backdrop:not([hidden]))) { cursor: none; }
-.kf:not(.has-bars) .kf-bar { pointer-events: none; }
+/* Here, the controls stay, as they are what the page is about. Only a window above them takes their place. */
+.kf-shade { position: absolute; inset: 0; pointer-events: none; background: linear-gradient(#000000b3, #0000 96px); }
+.kf-shade::after { content: ""; position: absolute; inset: auto 0 0; height: 148px; background: linear-gradient(#0000, #000c); }
+.kf-bar, .kf-shade::after { transition: opacity 150ms var(--kf-ease); }
+.kf:has(> .kf-backdrop:not([hidden])) > .kf-bar, .kf:has(> .kf-backdrop:not([hidden])) > .kf-shade::after { opacity: 0; }
 .is-idle > .kf-shade, .is-idle > .kf-bar, .is-idle > .kf-screen, .is-idle > video { visibility: hidden; }
 
 .kf-title { position: absolute; inset: 0 0 auto; height: 32px; display: flex; align-items: center; font-size: 12px; }
@@ -87,14 +100,14 @@
 .kf-seek { position: relative; height: 18px; margin: 0 12px; touch-action: none; }
 .kf-seek::before { content: ""; position: absolute; inset: -8px -12px 0; }
 .kf-segments { position: absolute; inset: 0; }
-.kf-segments i { position: absolute; top: 7.5px; height: 3px; overflow: hidden; border-radius: 1.5px; transition: transform 80ms linear;
+.kf-segments i { position: absolute; top: 7.5px; height: 3px; overflow: hidden; border-radius: 1.5px;
   background: linear-gradient(var(--kf-track) 0 0) 0 0 / calc(var(--h, 0) * 100%) 100% no-repeat, linear-gradient(var(--kf-track) 0 0) 0 0 / calc(var(--b, 0) * 100%) 100% no-repeat, var(--kf-track); }
 .kf-segments i + i { margin-left: 2px; }
 .kf-segments i::before { content: ""; position: absolute; inset: 0; background: var(--kf-accent); transform: scaleX(var(--f, 0)); transform-origin: left; }
 .kf-thumb { position: absolute; inset: 0; transform: translateX(calc(var(--x, 0) * 100%)); pointer-events: none; }
-.kf-thumb::before { content: ""; position: absolute; top: 2.5px; left: -6.5px; width: 13px; height: 13px; border-radius: 50%; background: var(--kf-accent); transform: scale(0); transition: transform 80ms linear; }
+.kf-thumb::before { content: ""; position: absolute; top: 2.5px; left: -6.5px; width: 13px; height: 13px; border-radius: 50%; background: var(--kf-accent); transform: scale(0); transition: transform 80ms var(--kf-ease); }
 .kf-loop { position: absolute; top: 3px; height: 12px; border: solid var(--kf-text); border-width: 0 2px; pointer-events: none; }
-.is-seeking .kf-segments i, .kf-seek:focus-visible .kf-segments i { transform: scaleY(1.66); }
+.is-seeking .kf-segments i, .kf-seek:focus-visible .kf-segments i { top: 6.5px; height: 5px; }
 .is-seeking .kf-thumb::before, .kf-seek:focus-visible .kf-thumb::before { transform: scale(1); }
 
 .kf-controls { height: 40px; padding: 0 6px 4px; display: flex; align-items: center; }
@@ -106,21 +119,21 @@
 .kf-button[aria-expanded="true"] { background: var(--kf-hover); }
 .kf-space { flex: 1; }
 .kf-volume { display: flex; align-items: center; width: 36px; }
-.kf-volume input { flex: none; width: 74px; margin: 0 6px 0 4px; opacity: 0; pointer-events: none; transition: opacity 150ms linear; }
-.kf-time { padding: 0 8px !important; height: 36px; border-radius: 6px; font-size: 13px !important; font-variant-numeric: tabular-nums; white-space: nowrap; transition: transform 200ms var(--kf-ease); }
+.kf-volume input { flex: none; width: 74px; margin: 0 6px 0 4px; opacity: 0; clip-path: inset(-4px 78px -4px -4px); pointer-events: none; transition: opacity 250ms var(--kf-spring), clip-path 250ms var(--kf-spring); }
+.kf-time { padding: 0 8px !important; height: 36px; border-radius: 6px; font-size: 13px !important; font-variant-numeric: tabular-nums; white-space: nowrap; transition: transform 250ms var(--kf-spring); }
 
 @media (hover: hover) {
   .kf-title button:hover { background: var(--kf-hover); }
   .kf-title .kf-close:hover { background: var(--kf-close); }
   .kf-button:hover, .kf-time:hover { background: var(--kf-hover); }
-  .kf-seek:hover .kf-segments i { transform: scaleY(1.66); }
+  .kf-seek:hover .kf-segments i { top: 6.5px; height: 5px; }
   .kf-seek:hover .kf-thumb::before { transform: scale(1); }
-  .kf-volume:hover input, .kf-volume:focus-within input { opacity: 1; pointer-events: auto; }
+  .kf-volume:hover input { opacity: 1; clip-path: inset(-4px -6px -4px -4px); pointer-events: auto; }
   .kf-volume:hover + .kf-time, .kf-volume:focus-within + .kf-time { transform: translateX(84px); }
   .kf-row:not(.kf-stepper):hover, .kf-stepper button:hover, .kf-entry > button + button:hover, .kf-tab:hover { background: var(--kf-hover); }
   .kf-option:is(button, a):hover { background: var(--kf-hover) !important; }
 }
-.kf-volume:focus-within input { opacity: 1; pointer-events: auto; }
+.kf-volume:focus-within input { opacity: 1; clip-path: inset(-4px -6px -4px -4px); pointer-events: auto; }
 .kf-button:active, .kf-title button:active, .kf-time:active, .kf-row:not(.kf-stepper):active { background: var(--kf-pressed); }
 .kf button:focus-visible, .kf input:focus-visible, .kf a:focus-visible, .kf-seek:focus-visible { outline: 1.5px solid var(--kf-text); outline-offset: -1.5px; }
 .kf-seek:focus-visible { outline-offset: 2px; border-radius: 4px; }
@@ -135,12 +148,13 @@
 .kf input[type="range"]:hover::-webkit-slider-thumb { border-width: 0; }
 .kf input[type="range"]:hover::-moz-range-thumb { border-width: 0; }
 
-.kf-card { position: absolute; bottom: 62px; left: 0; display: grid; justify-items: center; border-radius: 6px; transform: translateX(var(--x)); font-size: 12px; line-height: 16px; pointer-events: none; }
-.kf-card canvas { display: block; width: 176px; height: auto; min-height: 60px; border-radius: 5px; }
+.kf-card { position: absolute; bottom: 62px; left: 0; display: grid; justify-items: center; border-radius: 6px; min-width: 56px; transform: translateX(var(--x)); font-size: 12px; line-height: 16px; pointer-events: none; }
+.kf-card:has(span:not(:empty)) { width: 176px; }
+.kf-card canvas { display: block; max-width: 176px; max-height: 132px; border-radius: 5px; }
 .kf-card b { padding: 4px 8px 0; font-weight: 600; }
 .kf-card span { max-width: 160px; padding: 0 8px 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--kf-muted); }
 
-.kf-strip { position: absolute; inset: auto 0 60px; height: 80px; touch-action: none; cursor: grab; }
+.kf-strip { display: block; position: absolute; inset: auto 0 60px; height: 80px; touch-action: none; cursor: grab; }
 .kf-strip:active { cursor: grabbing; }
 .kf-frames { position: absolute; top: 0; left: 0; height: 80px; will-change: transform; }
 .kf-frame { position: absolute; top: 0; width: 142px; height: 80px; object-fit: contain; background: #0009; }
@@ -149,6 +163,7 @@
 .kf-strip > button { position: absolute; top: 8px; right: 8px; background: var(--kf-solid); }
 
 .kf-popover { box-sizing: border-box; position: absolute; z-index: 2; width: 280px; max-height: calc(100% - 98px); display: flex; flex-direction: column; overflow: hidden; }
+.kf-room { position: relative; min-height: 0; display: flex; flex-direction: column; }
 .kf-page { min-height: 0; padding: 4px 0; overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: none; }
 .kf-scroll { position: absolute; top: 4px; right: 2px; width: 3px; border-radius: 1.5px; background: var(--kf-track); pointer-events: none; }
 .kf-row { box-sizing: border-box; flex: none; width: calc(100% - 8px); min-height: 36px; margin: 0 4px !important; padding: 0 10px !important; display: flex; align-items: center; gap: 10px; border-radius: 5px; }
@@ -157,7 +172,9 @@
 .kf-row > span:not([class]) { flex: 1; min-width: 0; }
 .kf small { display: block; font-size: 12px; line-height: 16px; color: var(--kf-muted); }
 .kf-row.is-tall { min-height: 48px; }
-.kf-back { padding-bottom: 4px; }
+.kf-back { flex: none; padding-bottom: 4px; }
+.kf-popover > .kf-back { padding-top: 4px; }
+.kf-back + .kf-room > .kf-page { padding-top: 0; }
 .kf-back b { font-weight: 600; }
 .kf hr { height: 1px; margin: 4px 0; border: 0; background: var(--kf-border); }
 .kf-back hr { margin: 4px 0 0; }
@@ -176,7 +193,7 @@
 .kf-entry .kf-icon { color: var(--kf-accent); }
 .kf-entry > button + button .kf-icon { color: inherit; }
 .kf-switch { flex: none; position: relative; box-sizing: border-box; width: 34px; height: 18px; border: 1px solid var(--kf-muted); border-radius: 9px; }
-.kf-switch::before { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--kf-muted); transform: scale(.833); transition: transform 150ms var(--kf-ease); }
+.kf-switch::before { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--kf-muted); transform: scale(.833); transition: transform 250ms var(--kf-spring), background-color 250ms var(--kf-spring); }
 [aria-checked="true"] > .kf-switch { background: var(--kf-accent); border-color: var(--kf-accent); }
 [aria-checked="true"] > .kf-switch::before { background: var(--kf-on-accent); transform: translateX(15px); }
 .kf-popover dl { padding: 4px 14px; }
@@ -250,7 +267,7 @@
 .kf-output { padding-top: 6px; }
 .kf-form > .kf-push { align-self: end; margin-top: 4px; }
 
-.kf-toast { position: absolute; z-index: 5; bottom: 70px; left: 16px; max-width: min(520px, calc(100% - 32px)); box-sizing: border-box; padding: 10px 14px; display: flex; align-items: center; gap: 10px; opacity: 0; visibility: hidden; transition: opacity 250ms linear, visibility 0ms 250ms; }
+.kf-toast { position: absolute; z-index: 5; bottom: 70px; left: 16px; max-width: min(520px, calc(100% - 32px)); box-sizing: border-box; padding: 10px 14px; display: flex; align-items: center; gap: 10px; opacity: 0; visibility: hidden; transition: opacity 250ms var(--kf-ease), visibility 0ms 250ms; }
 .kf-toast.is-shown { opacity: 1; visibility: visible; transition-duration: 150ms, 0ms; transition-delay: 0ms; }
 .kf-toast svg { flex: none; }
 .is-idle > .kf-toast { left: 50%; transform: translateX(-50%); }
@@ -272,7 +289,7 @@
 .kf-recent > button:first-child > span { align-self: center; padding-bottom: 30px; font-size: 12px; line-height: 16px; opacity: 0; z-index: 1; }
 .kf-recent > button:first-child::before { content: ""; position: absolute; inset: 0; background: #0009; opacity: 0; }
 .kf-recent > button:first-child i { position: absolute; inset: auto 0 0; height: 3px; background: linear-gradient(90deg, var(--kf-accent) calc(var(--f) * 100%), var(--kf-track) 0); }
-.kf-recent .kf-over { box-sizing: border-box; position: absolute; left: 50%; top: 0; margin-top: calc(28.1% - 1px); height: 24px; padding: 0 10px !important; border: 1px solid var(--kf-border); border-radius: 4px; background: var(--kf-hover); font-size: 12px; line-height: 16px; opacity: 0; transform: translateX(-50%); white-space: nowrap; }
+.kf-recent .kf-over { box-sizing: border-box; position: absolute; z-index: 1; left: 50%; top: 0; margin-top: calc(28.1% - 1px); height: 24px; padding: 0 10px !important; border: 1px solid var(--kf-border); border-radius: 4px; background: var(--kf-hover); font-size: 12px; line-height: 16px; opacity: 0; transform: translateX(-50%); white-space: nowrap; }
 .kf-recent b { display: block; height: 24px; padding-top: 4px; font-weight: 400; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kf-recent:is(:hover, :focus-within) :is(span, .kf-over), .kf-recent:is(:hover, :focus-within) > button:first-child::before { opacity: 1; }
 
@@ -304,5 +321,5 @@
   .kf-recent > button:first-child > span { padding: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .kf *, .kf *::before { transition-duration: 1ms !important; }
+  .kf *, .kf *::before, .kf *::after { transition-duration: 1ms !important; }
 }
